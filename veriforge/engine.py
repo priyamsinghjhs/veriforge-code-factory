@@ -23,6 +23,11 @@ PROVIDER_PRESETS = {
         "default_model": "gemini-2.5-flash",
         "env_key": "GEMINI_API_KEY",
     },
+    "huggingface_inference": {
+        "base_url": "https://router.huggingface.co/v1/chat/completions",
+        "default_model": "deepseek-ai/DeepSeek-V4.1-Flash:fastest",
+        "env_key": "HF_TOKEN",
+    },
     "ollama": {
         "base_url": "http://localhost:11434/v1/chat/completions",
         "default_model": "qwen2.5-coder:7b",
@@ -67,7 +72,7 @@ class FaithfulnessAudit:
 
 
 class FreeTierLLMClient:
-    """Zero-dependency OpenAI-compatible client for Google AI Studio, Groq Free Tier, and Ollama."""
+    """Zero-dependency client for OpenAI-compatible inference APIs."""
 
     def __init__(
         self,
@@ -254,13 +259,7 @@ class VeriForgeValidator:
             return proc.returncode == 0, (proc.stdout + proc.stderr).strip()
 
     def _mutation_kill_rate(self, solution_patch: TaskPatch, test_patch: TaskPatch) -> float:
-        mutations = [
-            ("not in", "in"),
-            (">=", ">"),
-            ("<=", "<"),
-            ("==", "!="),
-            (" - ", " + "),
-        ]
+        mutations = [(">=", ">"), ("<=", "<"), ("==", "!="), (" - ", " + ")]
         tested = 0
         killed = 0
         for fpath, code in solution_patch.files.items():

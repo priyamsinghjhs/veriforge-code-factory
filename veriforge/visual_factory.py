@@ -79,7 +79,8 @@ def generate_visual_task(task_type: str, seed: int) -> dict:
 
     rng = random.Random(seed)
     categories = rng.sample(CATEGORIES, 5)
-    values = {category: rng.sample(range(15, 100, 5), 5)[index] for index, category in enumerate(categories)}
+    sampled_values = rng.sample(range(15, 100, 5), len(categories))
+    values = dict(zip(categories, sampled_values))
     ordered_values = list(values.items())
 
     if task_type == "Find the highest category":
