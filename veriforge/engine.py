@@ -254,7 +254,13 @@ class VeriForgeValidator:
             return proc.returncode == 0, (proc.stdout + proc.stderr).strip()
 
     def _mutation_kill_rate(self, solution_patch: TaskPatch, test_patch: TaskPatch) -> float:
-        mutations = [(">=", ">"), ("<=", "<"), ("==", "!="), (" - ", " + ")]
+        mutations = [
+            ("not in", "in"),
+            (">=", ">"),
+            ("<=", "<"),
+            ("==", "!="),
+            (" - ", " + "),
+        ]
         tested = 0
         killed = 0
         for fpath, code in solution_patch.files.items():

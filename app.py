@@ -1,64 +1,110 @@
 import json
 import os
+
 import gradio as gr
-from veriforge.engine import PROVIDER_PRESETS, run_cycle
+
+from veriforge.factory import CODE_CHALLENGE_CHOICES, run_code_challenge
+from veriforge.visual_factory import (
+    VISUAL_TASK_CHOICES,
+    generate_visual_task,
+    verify_visual_answer,
+)
 
 
-def execute_veriforge(provider: str, api_key: str, model_override: str):
-    key = api_key.strip() or None
-    model = model_override.strip() or None
-    result = run_cycle(provider=provider, api_key=key, model=model, output_dir="artifacts")
+def create_code_challenge(challenge: str, seed: int | float):
+    result = run_code_challenge(challenge, int(seed))
     return (
-        json.dumps(result["faithfulness_audit"], indent=2),
         json.dumps(result["task_spec"], indent=2),
-        json.dumps(result["solution_patch"], indent=2),
-        json.dumps(result["test_patch"], indent=2),
-        "artifacts/sft_train.jsonl",
-        "artifacts/dpo_train.jsonl",
+        json.dumps(result["audit"], indent=2),
+        json.dumps(result["reference_solution"], indent=2),
+        json.dumps(result["tests"], indent=2),
     )
 
 
-with gr.Blocks(title="VeriForge — 100%-Faithful Coding Task Factory") as demo:
+def create_visual_task(task_type: str, seed: int | float):
+    task = generate_visual_task(task_type, int(seed))
+    return task["image"], task["task_id"], task["question"], ""
+
+
+def grade_visual_task(task_type: str, seed: int | float, answer: str):
+    task = generate_visual_task(task_type, int(seed))
+    correct, feedback = verify_visual_answer(task, answer)
+    return ("Correct" if correct else "Try again", feedback)
+
+
+with gr.Blocks(title="VeriForge | Coding & Visual Task Factory") as demo:
     gr.Markdown(
-        "# VeriForge: Zero-Cost Coding Task Factory & Agent Self-Training Engine\n"
-        "Generates coding challenges, enforces **100% AST Symbol Grounding & Criteria Traceability** "
-        "(`T=0.20` Architect, `T=0.00` QA/SWE), and harvests **SFT + DPO** datasets for Unsloth fine-tuning."
+        "# VeriForge: Coding & Visual Task Factory\n"
+        "Create repeatable coding challenges with tested reference solutions, or generate "
+        "synthetic charts with known answers to evaluate visual understanding. "
+        "Both factories work without an API key."
     )
-    with gr.Row():
-        provider_dd = gr.Dropdown(
-            choices=list(PROVIDER_PRESETS.keys()),
-            value="google_ai_studio",
-            label="Free Inference Provider",
+
+    with gr.Tab("Coding challenges"):
+        gr.Markdown(
+            "Choose a bundled shopping-cart codebase challenge. The reference patch and "
+            "acceptance-criteria tests run against the fixture, including repeatability checks."
         )
-        api_key_tb = gr.Textbox(
-            type="password",
-            placeholder="Optional: Paste free GEMINI_API_KEY / GROQ_API_KEY (leave blank for offline deterministic demo)",
-            label="Free API Key",
+        with gr.Row():
+            code_kind = gr.Dropdown(
+                choices=list(CODE_CHALLENGE_CHOICES),
+                value="Pick from seed",
+                label="Challenge",
+            )
+            code_seed = gr.Number(value=0, precision=0, label="Repeatable seed")
+            code_button = gr.Button("Generate and verify", variant="primary")
+        with gr.Row():
+            code_spec = gr.Code(language="json", label="Task requirements")
+            code_audit = gr.Code(language="json", label="Verification results")
+        with gr.Row():
+            code_solution = gr.Code(language="json", label="Reference solution")
+            code_tests = gr.Code(language="json", label="Acceptance tests")
+        code_button.click(
+            fn=create_code_challenge,
+            inputs=[code_kind, code_seed],
+            outputs=[code_spec, code_audit, code_solution, code_tests],
         )
-        model_tb = gr.Textbox(
-            placeholder="Optional model override (e.g., gemini-2.5-flash, openai/gpt-oss-120b, qwen2.5-coder:7b)",
-            label="Model ID",
+
+    with gr.Tab("Visual tasks"):
+        gr.Markdown(
+            "Generate a synthetic bar chart and a question with an independently computed "
+            "answer. The same task type and seed always recreate the same chart and answer."
+        )
+        with gr.Row():
+            visual_kind = gr.Dropdown(
+                choices=list(VISUAL_TASK_CHOICES),
+                value="Find the highest category",
+                label="Visual question",
+            )
+            visual_seed = gr.Number(value=0, precision=0, label="Repeatable seed")
+            visual_button = gr.Button("Generate chart", variant="primary")
+        visual_id = gr.Textbox(label="Task ID", interactive=False)
+        visual_question = gr.Textbox(label="Question", interactive=False)
+        visual_image = gr.Image(type="pil", label="Synthetic chart")
+        visual_answer = gr.Textbox(label="Your model's answer", placeholder="Enter an answer")
+        grade_button = gr.Button("Check answer")
+        grade_result = gr.Textbox(label="Evaluation", interactive=False)
+        grade_feedback = gr.Textbox(label="Verified answer", interactive=False)
+        visual_button.click(
+            fn=create_visual_task,
+            inputs=[visual_kind, visual_seed],
+            outputs=[visual_image, visual_id, visual_question, grade_feedback],
+        )
+        grade_button.click(
+            fn=grade_visual_task,
+            inputs=[visual_kind, visual_seed, visual_answer],
+            outputs=[grade_result, grade_feedback],
         )
 
-    run_btn = gr.Button("Generate, Verify (100% Faithfulness) & Harvest Training Data", variant="primary")
-
-    with gr.Row():
-        audit_out = gr.Code(language="json", label="Faithfulness & Mutation Audit (Must Equal 1.0)")
-        spec_out = gr.Code(language="json", label="Generated Task Specification")
-
-    with gr.Row():
-        sol_out = gr.Code(language="json", label="Verified Reference Patch (T=0.00)")
-        test_out = gr.Code(language="json", label="1:1 Criteria-Grounded Tests (T=0.00)")
-
-    with gr.Row():
-        sft_file = gr.File(label="Download SFT Dataset (sft_train.jsonl)")
-        dpo_file = gr.File(label="Download DPO Preference Dataset (dpo_train.jsonl)")
-
-    run_btn.click(
-        fn=execute_veriforge,
-        inputs=[provider_dd, api_key_tb, model_tb],
-        outputs=[audit_out, spec_out, sol_out, test_out, sft_file, dpo_file],
+    gr.Markdown(
+        "Coding challenges use a bundled sample repository; visual tasks use locally "
+        "generated charts. No submitted code or external model API is executed."
     )
+
 
 if __name__ == "__main__":
-    demo.launch(server_name="0.0.0.0", server_port=int(os.getenv("PORT", "7862")), share=os.getenv("GRADIO_SHARE", "false").lower() == "true")
+    demo.launch(
+        server_name="0.0.0.0",
+        server_port=int(os.getenv("PORT", "7862")),
+        share=os.getenv("GRADIO_SHARE", "false").lower() == "true",
+    )
