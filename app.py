@@ -4,7 +4,9 @@ import urllib.error
 
 import gradio as gr
 
-from veriforge.factory import run_code_challenge
+from veriforge.factory import PROVIDER_LABELS, TASK_FOCUS_AREAS, run_code_challenge
+from veriforge.novelty import pairwise_diversity
+from veriforge.sandbox import execution_enabled, network_isolated
 from veriforge.visual_factory import (
     VISUAL_TASK_CHOICES,
     generate_visual_task,
@@ -23,11 +25,7 @@ def create_code_challenge(
     consent_to_send_source: bool,
     provider: str = "google_ai_studio",
 ):
-    provider_name = (
-        "Google AI Studio"
-        if provider == "google_ai_studio"
-        else "Hugging Face Inference Providers"
-    )
+    provider_name = PROVIDER_LABELS.get(provider, provider)
     try:
         result = run_code_challenge(
             source_archive,
@@ -72,19 +70,65 @@ def grade_visual_task(task: dict | None, answer: str):
 
 
 def provider_description(provider: str) -> str:
+    if provider == "ollama":
+        return (
+            "Runs an **open-source model on this server** through Ollama "
+            "(default `qwen2.5-coder:7b`, override with `OLLAMA_MODEL`). No API key, no cost, "
+            "and your code never leaves the machine."
+        )
+    if provider == "openai_compatible":
+        return (
+            "Any local OpenAI-compatible server (vLLM, llama.cpp, LM Studio). Set `LLM_BASE_URL` "
+            "and `LLM_MODEL` on the server. No key needed unless your server requires one."
+        )
     if provider == "huggingface_inference":
         return (
             "Use a Hugging Face token with **Make calls to Inference Providers** permission. "
-            "The default is `deepseek-ai/DeepSeek-V4.1-Flash:fastest`; you can override it "
-            "with another supported open-weight model. Hugging Face routes requests to the "
-            "selected inference provider; usage may be billed. "
+            "Usage may be billed. "
             "[Create a token](https://huggingface.co/settings/tokens/new?ownUserPermissions=inference.serverless.write&tokenType=fineGrained)."
         )
     return (
-        "Use a Google AI Studio API key. The default model is `gemini-2.5-flash`. "
-        "Google offers a free tier subject to its current limits. "
+        "Use a Google AI Studio API key (free tier, subject to Google's limits). "
         "[Get a key](https://aistudio.google.com/apikey)."
     )
+
+
+def create_variation_suite(archive, repository_url, revision, github_token, feature_request,
+                           api_key, model, consent, provider, count):
+    """Generate several different tasks for one codebase and report diversity."""
+    count = max(1, min(int(count), len(TASK_FOCUS_AREAS)))
+    specs, rows = [], []
+    for i in range(count):
+        try:
+            result = run_code_challenge(
+                archive, feature_request, api_key, model=model, consent_to_send_source=consent,
+                repository_url=repository_url, revision=revision, github_token=github_token,
+                provider=provider, focus=TASK_FOCUS_AREAS[i],
+                avoid_titles=[s["title"] for s in specs], previous_specs=specs,
+            )
+        except ValueError as exc:
+            raise gr.Error(str(exc)) from exc
+        specs.append(result["task_spec"])
+        rows.append({
+            "focus": TASK_FOCUS_AREAS[i], "title": result["task_spec"]["title"],
+            "status": result["audit"]["status"], "novelty": result["audit"]["novelty_vs_previous"],
+            "bundle": result,
+        })
+    summary = {
+        "tasks": count,
+        "verified": sum(r["status"] == "VERIFIED" for r in rows),
+        "pairwise_diversity": pairwise_diversity(specs),
+    }
+    return json.dumps(summary, indent=2), json.dumps(rows, indent=2)
+
+
+def health() -> dict:
+    return {
+        "status": "ok",
+        "execution_enabled": execution_enabled(),
+        "network_isolated_sandbox": network_isolated(),
+        "default_local_model": os.getenv("OLLAMA_MODEL", "qwen2.5-coder:7b"),
+    }
 
 
 with gr.Blocks(title="VeriForge | Coding & Visual Task Factory") as demo:
@@ -92,7 +136,7 @@ with gr.Blocks(title="VeriForge | Coding & Visual Task Factory") as demo:
         "# VeriForge: Coding & Visual Task Factory\n"
         "Create coding challenges with reference solutions for your codebase, or generate "
         "synthetic charts with known answers to evaluate visual understanding. "
-        "Visual tasks run offline; coding tasks can use Google AI Studio or Hugging Face."
+        "Visual tasks run offline; coding tasks default to a free open-source model hosted locally."
     )
 
     with gr.Tab("Coding challenges"):
@@ -102,18 +146,15 @@ with gr.Blocks(title="VeriForge | Coding & Visual Task Factory") as demo:
             "reference patch. No repository or generated code is executed by this app."
         )
         code_provider = gr.Dropdown(
-            choices=[
-                ("Google AI Studio (Gemini; free tier)", "google_ai_studio"),
-                ("Hugging Face Inference Providers (open-weight models)", "huggingface_inference"),
-            ],
-            value="google_ai_studio",
+            choices=[(label, key) for key, label in PROVIDER_LABELS.items()],
+            value=os.getenv("DEFAULT_PROVIDER", "ollama"),
             label="Coding-task model provider",
         )
-        provider_info = gr.Markdown(provider_description("google_ai_studio"))
+        provider_info = gr.Markdown(provider_description(os.getenv("DEFAULT_PROVIDER", "ollama")))
         provider_credential = gr.Textbox(
             type="password",
-            label="Selected provider API key / token",
-            placeholder="Enter the key or token for the selected provider",
+            label="API key / token (not needed for local models)",
+            placeholder="Leave blank for Ollama / local servers",
         )
         code_provider.change(
             fn=provider_description,
@@ -177,6 +218,23 @@ with gr.Blocks(title="VeriForge | Coding & Visual Task Factory") as demo:
             outputs=[code_spec, code_audit, code_solution, code_tests],
         )
 
+    with gr.Tab("Variation suite"):
+        gr.Markdown(
+            "Generate several **different** tasks for the same codebase (each steered to a different "
+            "focus area and told to avoid earlier ones). Reports novelty per task and pairwise diversity. "
+            "Uses the repository, feature request, and provider entered on the Coding tab."
+        )
+        suite_count = gr.Slider(2, len(TASK_FOCUS_AREAS), value=3, step=1, label="Number of tasks")
+        suite_button = gr.Button("Generate variation suite", variant="primary")
+        suite_summary = gr.Code(language="json", label="Diversity summary")
+        suite_tasks = gr.Code(language="json", label="Tasks with verification status")
+        suite_button.click(
+            fn=create_variation_suite,
+            inputs=[code_archive, repository_url, revision, github_token, feature_request,
+                    provider_credential, code_model, source_consent, code_provider, suite_count],
+            outputs=[suite_summary, suite_tasks],
+        )
+
     with gr.Tab("Visual tasks"):
         gr.Markdown(
             "Generate a synthetic bar chart and a question with an independently computed "
@@ -209,12 +267,24 @@ with gr.Blocks(title="VeriForge | Coding & Visual Task Factory") as demo:
             outputs=[grade_result, grade_feedback],
         )
 
+    with gr.Accordion("Server status", open=False):
+        gr.JSON(value=health, label="/health")
     gr.Markdown(
-        "Your source is sent to the selected inference provider only after you provide its "
+        "Source goes to a cloud provider only if you pick one, supply its key, and consent; local "
+        "providers keep it on this server. Your source is sent to the selected inference provider only after you provide its "
         "key/token and consent. "
         "A GitHub token, if provided, is used only for GitHub downloads. The app never "
-        "executes uploaded source, generated patches, or generated tests."
+        "executes uploaded source outside the resource-limited, network-isolated test sandbox."
     )
+
+
+def _auth():
+    """GRADIO_AUTH="user:password" protects the public URL (recommended: it runs code)."""
+    raw = os.getenv("GRADIO_AUTH", "")
+    if ":" not in raw:
+        return None
+    user, password = raw.split(":", 1)
+    return (user, password)
 
 
 if __name__ == "__main__":
@@ -222,5 +292,6 @@ if __name__ == "__main__":
         server_name="0.0.0.0",
         server_port=int(os.getenv("PORT", "7860")),
         max_file_size="5mb",
+        auth=_auth(),
         share=os.getenv("GRADIO_SHARE", "false").lower() == "true",
     )

@@ -5,3 +5,4 @@ venv/
 *.egg-info/
 veriforge_dpo_outputs/
 veriforge_coder_lora/
+.env

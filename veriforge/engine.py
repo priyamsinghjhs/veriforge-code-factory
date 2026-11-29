@@ -10,6 +10,9 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
+from veriforge.novelty import novelty_score as compute_novelty
+from veriforge.sandbox import run_unittest
+
 TEMPERATURE_POLICY = {
     "architect": 0.20,   # Controlled diversity for novel task ideation
     "qa_author": 0.00,   # Greedy 1:1 translation of acceptance criteria into tests
@@ -29,11 +32,35 @@ PROVIDER_PRESETS = {
         "env_key": "HF_TOKEN",
     },
     "ollama": {
-        "base_url": "http://localhost:11434/v1/chat/completions",
-        "default_model": "qwen2.5-coder:7b",
+        "base_url": os.getenv("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
+        + "/v1/chat/completions",
+        "default_model": os.getenv("OLLAMA_MODEL", "qwen2.5-coder:7b"),
         "env_key": "",
     },
+    # vLLM, llama.cpp server, LM Studio, LocalAI: anything speaking the OpenAI chat API.
+    "openai_compatible": {
+        "base_url": os.getenv("LLM_BASE_URL", "http://localhost:8000/v1/chat/completions"),
+        "default_model": os.getenv("LLM_MODEL", "Qwen/Qwen2.5-Coder-7B-Instruct"),
+        "env_key": "LLM_API_KEY",
+    },
 }
+
+LOCAL_PROVIDERS = ("ollama", "openai_compatible")
+
+
+def extract_json(text: str) -> dict:
+    """Parse model output that may be wrapped in markdown fences or prose."""
+    text = text.strip()
+    fence = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
+    if fence:
+        text = fence.group(1).strip()
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        start, end = text.find("{"), text.rfind("}")
+        if start != -1 and end > start:
+            return json.loads(text[start : end + 1])
+        raise
 
 
 @dataclass
@@ -94,34 +121,43 @@ class FreeTierLLMClient:
 
     @property
     def is_ready(self) -> bool:
-        return bool(self.api_key) or self.provider == "ollama" or "localhost" in self.base_url
+        return bool(self.api_key) or self.provider in LOCAL_PROVIDERS or "localhost" in self.base_url
 
-    def complete_json(self, role: str, system_prompt: str, user_prompt: str) -> dict:
+    def complete_json(self, role: str, system_prompt: str, user_prompt: str, seed: Optional[int] = None) -> dict:
         temperature = TEMPERATURE_POLICY[role]
         payload = {
             "model": self.model,
             "temperature": temperature,
             "top_p": 0.95 if temperature > 0 else 1.0,
-            "response_format": {"type": "json_object"},
             "messages": [
-                {"role": "system", "content": system_prompt},
+                {"role": "system", "content": system_prompt + "\nRespond with a single JSON object only."},
                 {"role": "user", "content": user_prompt},
             ],
         }
+        if seed is not None:
+            payload["seed"] = seed
+        if self.provider != "openai_compatible":
+            payload["response_format"] = {"type": "json_object"}
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
+        timeout = int(os.getenv("LLM_TIMEOUT", "600" if self.provider in LOCAL_PROVIDERS else "90"))
 
-        req = urllib.request.Request(
-            self.base_url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers=headers,
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
-            content = body["choices"][0]["message"]["content"]
-            return json.loads(content)
+        last_error: Optional[Exception] = None
+        for _ in range(2):  # one retry: small local models sometimes emit malformed JSON
+            req = urllib.request.Request(
+                self.base_url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            try:
+                return extract_json(body["choices"][0]["message"]["content"])
+            except (json.JSONDecodeError, KeyError, IndexError) as exc:
+                last_error = exc
+        raise ValueError(f"Model did not return valid JSON: {last_error}")
 
 
 class ASTSymbolGrounder:
@@ -225,6 +261,7 @@ class VeriForgeValidator:
     def __init__(self, base_repo: Dict[str, str], repeat_runs: int = 5) -> None:
         self.base_repo = base_repo
         self.repeat_runs = repeat_runs
+        self.last_mutation_stats = {"mutants": 0, "killed": 0}
 
     def _materialize(self, workspace: Path, overlays: List[Dict[str, str]]) -> None:
         merged = dict(self.base_repo)
@@ -236,43 +273,56 @@ class VeriForgeValidator:
             full.write_text(content, encoding="utf-8")
 
     def run_suite(self, overlays: List[Dict[str, str]], shuffle_seed: int = 0) -> Tuple[bool, str]:
-        runner = (
-            "import random, sys, unittest\n"
-            f"random.seed({shuffle_seed})\n"
-            "suite = unittest.TestLoader().discover('tests')\n"
-            "tests = list(suite)\n"
-            f"if {shuffle_seed} > 0:\n"
-            "    random.shuffle(tests)\n"
-            "res = unittest.TextTestRunner(verbosity=0).run(unittest.TestSuite(tests))\n"
-            "sys.exit(0 if res.wasSuccessful() else 1)\n"
-        )
-        with tempfile.TemporaryDirectory() as tmp:
-            ws = Path(tmp)
-            self._materialize(ws, overlays)
-            proc = subprocess.run(
-                [sys.executable, "-c", runner],
-                cwd=str(ws),
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
-            return proc.returncode == 0, (proc.stdout + proc.stderr).strip()
+        merged = dict(self.base_repo)
+        for overlay in overlays:
+            merged.update(overlay)
+        return run_unittest(merged, shuffle_seed)
+
+    OP_MUTATIONS = {
+        ">=": ">", "<=": "<", "==": "!=", "!=": "==", ">": "<=", "<": ">=",
+        "+": "-", "-": "+", "*": "/", "and": "or", "or": "and",
+    }
+
+    @classmethod
+    def _mutants(cls, base_code: str, code: str, limit: int = 15) -> List[str]:
+        """Token-level mutants restricted to lines the reference patch added or changed."""
+        import io
+        import tokenize
+
+        base_lines = set(base_code.splitlines())
+        lines = code.splitlines(keepends=True)
+        sites = []
+        try:
+            for tok in tokenize.generate_tokens(io.StringIO(code).readline):
+                if tok.type in (tokenize.OP, tokenize.NAME) and tok.string in cls.OP_MUTATIONS:
+                    row, col = tok.start
+                    if lines[row - 1].rstrip("\n") not in base_lines:
+                        sites.append((row, col, tok.string))
+        except (tokenize.TokenError, IndentationError):
+            return []
+        if len(sites) > limit:
+            step = len(sites) / limit
+            sites = [sites[int(i * step)] for i in range(limit)]
+        mutants = []
+        for row, col, op in sites:
+            mutated = list(lines)
+            line = mutated[row - 1]
+            mutated[row - 1] = line[:col] + cls.OP_MUTATIONS[op] + line[col + len(op):]
+            mutants.append("".join(mutated))
+        return mutants
 
     def _mutation_kill_rate(self, solution_patch: TaskPatch, test_patch: TaskPatch) -> float:
-        mutations = [(">=", ">"), ("<=", "<"), ("==", "!="), (" - ", " + ")]
         tested = 0
         killed = 0
         for fpath, code in solution_patch.files.items():
             if not fpath.endswith(".py"):
                 continue
-            for old_op, new_op in mutations:
-                if old_op in code:
-                    mutated = dict(solution_patch.files)
-                    mutated[fpath] = code.replace(old_op, new_op, 1)
-                    tested += 1
-                    passed, _ = self.run_suite([mutated, test_patch.files])
-                    if not passed:
-                        killed += 1
+            for mutant in self._mutants(self.base_repo.get(fpath, ""), code):
+                tested += 1
+                passed, _ = self.run_suite([{**solution_patch.files, fpath: mutant}, test_patch.files])
+                if not passed:
+                    killed += 1
+        self.last_mutation_stats = {"mutants": tested, "killed": killed}
         return round(killed / tested, 4) if tested > 0 else 1.0
 
     def audit(
@@ -623,6 +673,19 @@ def generate_bundle(client: Optional[FreeTierLLMClient] = None) -> Tuple[TaskSpe
     return spec, test_patch, ref_solution, [buggy_challenger]
 
 
+def _load_spec_history(output_dir: str) -> List[dict]:
+    path = Path(output_dir) / "spec_history.jsonl"
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def _append_spec_history(output_dir: str, spec: dict) -> None:
+    Path(output_dir).mkdir(parents=True, exist_ok=True)
+    with (Path(output_dir) / "spec_history.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(spec) + "\n")
+
+
 def run_cycle(
     provider: str = "google_ai_studio",
     api_key: Optional[str] = None,
@@ -634,7 +697,10 @@ def run_cycle(
     flywheel = SelfTrainingFlywheel(output_dir=output_dir)
 
     spec, test_patch, ref_solution, challengers = generate_bundle(client)
-    audit = validator.audit(spec, test_patch, ref_solution, novelty_score=1.0)
+    history = _load_spec_history(output_dir)
+    novelty = compute_novelty(asdict(spec), history)
+    audit = validator.audit(spec, test_patch, ref_solution, novelty_score=novelty)
+    _append_spec_history(output_dir, asdict(spec))
 
     training_stats = {"sft_examples_added": 0, "dpo_pairs_added": 0}
     if audit.status == "VERIFIED" and audit.overall_faithfulness == 1.0:

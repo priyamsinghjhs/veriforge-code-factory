@@ -7,6 +7,7 @@ touch veriforge/__init__.py
 
 cat << 'EOF' > requirements.txt
 gradio>=4.44.0
+Pillow>=10.0.0
 EOF
 
 cat << 'EOF' > .github/workflows/veriforge-autopilot.yml

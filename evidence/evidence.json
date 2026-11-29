@@ -1,0 +1,85 @@
+{
+  "summary": {
+    "tasks": 4,
+    "verified": 4,
+    "all_repeatable": true,
+    "pairwise_diversity": 0.9292,
+    "distinct_categories": 3,
+    "network_isolated_sandbox": false
+  },
+  "tasks": [
+    {
+      "task_id": "VF-001",
+      "title": "Promotional Discount Code Engine",
+      "category": "pricing-rules",
+      "status": "VERIFIED",
+      "repeat_runs": 3,
+      "identical_audit_across_runs": true,
+      "audit_fingerprint": "ea9e9904d063",
+      "mutation_kill_rate": 0.8333,
+      "mutants": {
+        "mutants": 6,
+        "killed": 5
+      },
+      "novelty_vs_earlier_tasks": 1.0,
+      "control_do_nothing_solution_fails_tests": true,
+      "control_vacuous_tests_detected": true,
+      "criteria": 5
+    },
+    {
+      "task_id": "VF-002",
+      "title": "Region-aware sales tax with exempt SKUs",
+      "category": "tax-compliance",
+      "status": "VERIFIED",
+      "repeat_runs": 3,
+      "identical_audit_across_runs": true,
+      "audit_fingerprint": "3ff7905ffa09",
+      "mutation_kill_rate": 1.0,
+      "mutants": {
+        "mutants": 3,
+        "killed": 3
+      },
+      "novelty_vs_earlier_tasks": 0.918,
+      "control_do_nothing_solution_fails_tests": true,
+      "control_vacuous_tests_detected": true,
+      "criteria": 4
+    },
+    {
+      "task_id": "VF-003",
+      "title": "Stock-limited carts",
+      "category": "inventory-constraints",
+      "status": "VERIFIED",
+      "repeat_runs": 3,
+      "identical_audit_across_runs": true,
+      "audit_fingerprint": "0b97aa719396",
+      "mutation_kill_rate": 1.0,
+      "mutants": {
+        "mutants": 3,
+        "killed": 3
+      },
+      "novelty_vs_earlier_tasks": 0.9322,
+      "control_do_nothing_solution_fails_tests": true,
+      "control_vacuous_tests_detected": true,
+      "criteria": 4
+    },
+    {
+      "task_id": "VF-004",
+      "title": "Tiered bulk pricing per SKU",
+      "category": "pricing-rules",
+      "status": "VERIFIED",
+      "repeat_runs": 3,
+      "identical_audit_across_runs": true,
+      "audit_fingerprint": "e2379abde38a",
+      "mutation_kill_rate": 1.0,
+      "mutants": {
+        "mutants": 3,
+        "killed": 3
+      },
+      "novelty_vs_earlier_tasks": 0.9014,
+      "control_do_nothing_solution_fails_tests": true,
+      "control_vacuous_tests_detected": true,
+      "criteria": 4
+    }
+  ],
+  "live_model_cycle": null
+}

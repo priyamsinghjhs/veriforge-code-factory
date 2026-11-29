@@ -10,54 +10,98 @@ pinned: false
 
 # VeriForge Task Factory
 
-Generate coding challenges for a codebase you choose, and create visual-understanding
-tasks from synthetic charts.
+Turns any codebase into realistic coding challenges: **requirements → acceptance tests →
+reference solution → automated verification**. Runs on a **free open-source model hosted on
+your own server** (Ollama, default `qwen2.5-coder:7b`), so there is no API key, no per-token
+cost, and your code never leaves the machine.
 
-## Coding challenges for your codebase
+## How a task is verified (by execution, not just static checks)
 
-1. Provide either a source ZIP (up to 100 KB and 50 source files) or a GitHub repository
-   URL. For GitHub, you can select a branch, tag, or commit; leaving it blank uses the
-   default branch. Public repositories need no GitHub token. A token can be supplied for
-   private repositories and is used only to fetch the repository from GitHub.
-2. Describe the feature you want to add.
-3. Choose a model provider:
-   - **Google AI Studio:** enter an API key from <https://aistudio.google.com/apikey>.
-     Gemini's free tier is subject to Google's current limits.
-   - **Hugging Face Inference Providers:** enter a fine-grained token with
-     `Make calls to Inference Providers` permission and select an available open-weight
-     model. Create a token at
-     <https://huggingface.co/settings/tokens/new?ownUserPermissions=inference.serverless.write&tokenType=fineGrained>.
-     Provider usage may be billed; it is not guaranteed to be free.
-4. Confirm before source files are sent to the selected inference provider.
-5. Review the generated task requirements, reference patch, tests, and static audit.
+| Check | What it proves |
+|---|---|
+| Fail-to-pass | Generated tests fail on the original repo (they test something new) |
+| Pass-to-pass | Existing tests still pass with the reference patch |
+| Reference passes | Reference solution passes all tests, 3 runs in shuffled order |
+| Mutation score | Operator mutants of **only the lines the patch changed** must be killed by the tests |
+| Criteria traceability | Every `AC-n` is covered by a test; no unknown IDs |
+| Novelty | Similarity to earlier tasks must be low, so batches are genuinely different |
+| Repair loop | If the reference fails its own tests, the failure output goes back to the model (max 2 rounds) |
 
-The app checks Python syntax and that tests mention each acceptance criterion. It does
-not execute repository or generated code. Run the generated tests in a trusted, isolated
-environment before using the challenge to score a model. GitHub repositories are limited
-to a 5 MB download and the same 100 KB/50-source-file input limits. Hugging Face model
-availability and pricing depend on the selected inference provider.
+Status is `VERIFIED` or `REJECTED`; without execution enabled it stays `STATIC_CHECKS_PASSED` /
+`NEEDS_REVIEW`. Python repositories are executed; other languages get static checks only.
 
-## Visual tasks
+**Sandbox** (`veriforge/sandbox.py`): throw-away directory, scrubbed environment (no secrets),
+CPU/memory/file/process limits, hard timeout, and no network via `unshare -rn` when the host
+allows it. `/health` and every audit report whether network isolation is active.
 
-Generate seeded bar charts and questions about values, rankings, and comparisons. The
-answer key is computed from the chart data, and the same seed recreates the same task.
-Visual tasks run locally in the app without an API key.
+## Deploy with a ready-to-use URL
 
-## Run locally
+**Docker (recommended)**
+
+```bash
+export GRADIO_AUTH=admin:choose-a-password     # it executes code: protect public URLs
+docker compose --profile public up -d --build
+docker compose logs -f tunnel | grep trycloudflare   # your public https URL
+```
+
+`http://localhost:7860` works immediately; the `public` profile adds a free Cloudflare quick
+tunnel. The first start pulls the model (~4.7 GB for the 7B default). Change it with
+`OLLAMA_MODEL=qwen2.5-coder:3b` for small CPU-only hosts or `qwen2.5-coder:14b` on a GPU.
+
+**Plain Linux server (no Docker)**: `bash scripts/serve.sh` installs Ollama, pulls the model,
+starts the app, and prints the public URL.
+
+For a permanent URL, point your own domain or a named Cloudflare Tunnel at port 7860. Hugging
+Face Spaces' free CPU tier is too small to host the model itself; use it only with the cloud
+providers below.
+
+Other providers (optional): any local OpenAI-compatible server (vLLM, llama.cpp, LM Studio via
+`LLM_BASE_URL` / `LLM_MODEL`), Google AI Studio, or Hugging Face Inference Providers.
+
+## Using it
+
+1. **Coding challenges**: upload a source ZIP (≤100 KB, ≤50 files) or give a GitHub URL, describe
+   the feature, generate. Review the requirements, tests, reference patch and audit.
+2. **Variation suite**: generates several tasks for the same repo, each steered to a different
+   focus area and told to avoid the previous titles; reports novelty and pairwise diversity.
+3. **Visual tasks**: seeded synthetic charts with computed answer keys (no model needed).
+
+### Exporting task bundles
+
+The web app returns the generated specification, tests, reference implementation, and audit. For
+review, grading, or CI, use the CLI to persist the same artifacts as a content-addressed bundle:
+
+```bash
+VERIFORGE_EXECUTE=1 python -m veriforge.cli \
+  --archive path/to/project.zip \
+  --feature "Add discount-code validation" \
+  --output tasks
+```
+
+Each bundle contains `TASK.md`, the base source state, hidden acceptance tests,
+`reference.patch`, `trace.json`, `validation.json`, and content-hashed `task.json`. A bundle is
+marked `validated: true` only when the execution gate passes. Use `--repo` and `--ref` instead of
+`--archive` to generate from a GitHub repository; hosted model providers additionally require
+`--api-key --share-source`.
+
+## Evidence
+
+```bash
+python scripts/generate_evidence.py          # offline, no model needed
+python scripts/generate_evidence.py --live   # also runs one cycle on the local model
+```
+
+Writes `evidence/EVIDENCE.md` and `evidence/evidence.json`. The offline run covers four
+hand-written golden tasks (`veriforge/catalog.py`) on a shop codebase: discounts, sales tax,
+stock limits, bulk pricing. It shows every task verified, identical audits across repeated runs,
+negative controls (do-nothing solution fails; vacuous tests are caught), mutation scores, and
+pairwise diversity. These are golden tasks; quality of *model-generated* tasks depends on the
+model, which is what the audit and repair loop measure per task.
+
+## Develop
 
 ```bash
 python -m pip install -r requirements.txt
-python app.py
+python -m unittest discover -s tests -v
+python app.py                                # http://127.0.0.1:7860
 ```
-
-Open `http://127.0.0.1:7860/`.
-
-## Publish a free Hugging Face Space
-
-1. Create a public Gradio Space at <https://huggingface.co/new-space>.
-2. Upload this repository's files to the Space, or connect the repository in its settings.
-3. Hugging Face builds the app from this README's Space metadata and `requirements.txt`.
-4. Open the Space URL shown on its page to share the live app.
-
-The public Space URL is assigned when you create the Space. Publishing requires signing in
-to Hugging Face; this project does not contain hosting credentials.

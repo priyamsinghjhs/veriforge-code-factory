@@ -1,0 +1,50 @@
+# docker compose up -d --build                      -> http://localhost:7860
+# docker compose --profile public up -d --build     -> also prints a public https URL (see logs)
+# GPU hosts: uncomment the deploy block under `ollama`.
+services:
+  ollama:
+    image: ollama/ollama:latest
+    volumes: ["ollama:/root/.ollama"]
+    restart: unless-stopped
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices: [{driver: nvidia, count: all, capabilities: [gpu]}]
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      retries: 20
+
+  model-pull:
+    image: ollama/ollama:latest
+    depends_on:
+      ollama: {condition: service_healthy}
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    entrypoint: ["ollama", "pull", "${OLLAMA_MODEL:-qwen2.5-coder:7b}"]
+    restart: "no"
+
+  app:
+    build: .
+    depends_on: [ollama]
+    ports: ["7860:7860"]
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5-coder:7b}
+      VERIFORGE_EXECUTE: "1"
+      GRADIO_AUTH: ${GRADIO_AUTH:-}        # e.g. admin:change-me  (set this before going public)
+      LLM_TIMEOUT: "900"
+    # Needed so the test sandbox can drop network access via `unshare -rn`.
+    # Without it the app still runs, but /health reports network_isolated_sandbox=false.
+    security_opt: ["seccomp=unconfined"]
+    restart: unless-stopped
+
+  tunnel:
+    profiles: ["public"]
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate --url http://app:7860
+    depends_on: [app]
+    restart: unless-stopped
+
+volumes:
+  ollama:

@@ -1,21 +1,43 @@
 import ast
+import difflib
+import hashlib
 import io
 import json
+import os
 import re
 import stat
 import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Dict, Iterable, Tuple
 
-from veriforge.engine import FreeTierLLMClient, PROVIDER_PRESETS
+from veriforge.engine import FreeTierLLMClient, LOCAL_PROVIDERS, PROVIDER_PRESETS, VeriForgeValidator
+from veriforge.novelty import novelty_score
+from veriforge.sandbox import execution_enabled, network_isolated
 
 CODE_LLM_PROVIDERS = (
+    "ollama",
+    "openai_compatible",
     "google_ai_studio",
     "huggingface_inference",
 )
+PROVIDER_LABELS = {
+    "ollama": "Local Ollama (open-source model on this server)",
+    "openai_compatible": "Local OpenAI-compatible server (vLLM / llama.cpp)",
+    "google_ai_studio": "Google AI Studio",
+    "huggingface_inference": "Hugging Face Inference Providers",
+}
+TASK_FOCUS_AREAS = (
+    "a new business rule with edge cases",
+    "input validation and error handling",
+    "a bug-prone state-transition or ordering requirement",
+    "a reporting / aggregation capability",
+    "a backwards-compatible API extension",
+    "concurrency-safe or idempotent behaviour",
+)
+REPAIR_ROUNDS = int(os.getenv("VERIFORGE_REPAIR_ROUNDS", "2"))
 
 MAX_ARCHIVE_BYTES = 100_000
 MAX_GIT_ARCHIVE_BYTES = 5_000_000
@@ -281,6 +303,71 @@ def _criteria_coverage(spec: dict, test_files: Dict[str, str]) -> dict:
     }
 
 
+def _task_markdown(spec: dict) -> str:
+    """Render the solver-facing contract without exposing test implementation."""
+    criteria = "\n".join(
+        f"{item['cid']}: {item['description']}" for item in spec["acceptance_criteria"]
+    )
+    return (
+        f"# {spec['title']}\n\n"
+        f"## Context\n\n{spec['problem_statement'].strip()}\n\n"
+        f"## Target modules\n\n{spec['target_modules'].strip()}\n\n"
+        f"## Acceptance criteria\n\n{criteria}\n\n"
+        "## Constraints\n\nDo not modify the supplied tests. Preserve existing behaviour outside these criteria.\n"
+    )
+
+
+def _reference_diff(source_files: Dict[str, str], solution: Dict[str, str]) -> str:
+    chunks = []
+    for path in sorted(solution):
+        before = source_files.get(path, "").splitlines(keepends=True)
+        after = solution[path].splitlines(keepends=True)
+        chunks.extend(difflib.unified_diff(before, after, f"a/{path}", f"b/{path}"))
+    return "".join(chunks)
+
+
+def write_task_bundle(
+    result: dict, source_files: Dict[str, str], output_dir: str | Path, repo: dict | None = None
+) -> Path:
+    """Write a self-contained, deterministic task bundle for review or grading.
+
+    The returned directory is content-addressed: identical inputs generate the same ID and
+    overwrite only identical artifact paths. Hidden tests are deliberately kept separate.
+    """
+    spec = result["task_spec"]
+    tests = result["tests"]
+    solution = result["reference_solution"]
+    task_md = _task_markdown(spec)
+    fingerprint = json.dumps(
+        {"base": source_files, "spec": spec, "tests": tests, "solution": solution},
+        sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+    ).encode("utf-8")
+    task_id = "ctf-" + hashlib.sha256(fingerprint).hexdigest()[:12]
+    bundle = Path(output_dir) / task_id
+    bundle.mkdir(parents=True, exist_ok=True)
+    metadata = {
+        "task_id": task_id,
+        "title": spec["title"],
+        "type": spec["category"],
+        "requirements": [item["cid"] for item in spec["acceptance_criteria"]],
+        "repo": repo or {"source": "uploaded archive"},
+        "validated": result["audit"]["status"] == "VERIFIED",
+        "content_sha256": hashlib.sha256(fingerprint).hexdigest(),
+    }
+    (bundle / "task.json").write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    (bundle / "TASK.md").write_text(task_md, encoding="utf-8")
+    (bundle / "reference.patch").write_text(_reference_diff(source_files, solution), encoding="utf-8")
+    (bundle / "validation.json").write_text(json.dumps(result["audit"], indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    trace = {item["cid"]: [path for path, text in tests.items() if item["cid"] in text] for item in spec["acceptance_criteria"]}
+    (bundle / "trace.json").write_text(json.dumps(trace, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    for root, files in (("base", source_files), ("tests_hidden", tests)):
+        for rel, content in files.items():
+            target = bundle / root / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+    return bundle
+
+
 def run_code_challenge(
     archive_path: str | None,
     feature_request: str,
@@ -291,28 +378,31 @@ def run_code_challenge(
     revision: str = "",
     github_token: str = "",
     provider: str = "google_ai_studio",
+    focus: str = "",
+    avoid_titles: list | None = None,
+    previous_specs: list | None = None,
+    output_dir: str | Path | None = None,
+    client=None,
 ) -> dict:
-    """Generate a task bundle from a user repository without executing its code."""
+    """Generate a task bundle; verify it by sandboxed execution when enabled."""
     if not feature_request or not feature_request.strip():
         raise ValueError("Describe the feature you want to add.")
     if provider not in CODE_LLM_PROVIDERS:
         raise ValueError(f"Unsupported coding-task provider: {provider}")
-    provider_name = (
-        "Google AI Studio"
-        if provider == "google_ai_studio"
-        else "Hugging Face Inference Providers"
-    )
-    if not api_key or not api_key.strip():
-        credential_name = (
-            "Google AI Studio API key"
-            if provider == "google_ai_studio"
-            else "Hugging Face token"
-        )
-        raise ValueError(f"A {credential_name} is required for coding tasks.")
-    if not consent_to_send_source:
-        raise ValueError(
-            f"Confirm that you want to send the selected source files to {provider_name}."
-        )
+    provider_name = PROVIDER_LABELS[provider]
+    is_local = provider in LOCAL_PROVIDERS
+    if not is_local:
+        if not api_key or not api_key.strip():
+            credential = (
+                "Google AI Studio API key"
+                if provider == "google_ai_studio"
+                else "Hugging Face token"
+            )
+            raise ValueError(f"A {credential} is required for coding tasks.")
+        if not consent_to_send_source:
+            raise ValueError(
+                f"Confirm that you want to send the selected source files to {provider_name}."
+            )
 
     if bool(archive_path) == bool(repository_url.strip()):
         raise ValueError("Provide either a ZIP upload or a GitHub repository URL, not both.")
@@ -322,11 +412,17 @@ def run_code_challenge(
         else read_codebase(archive_path)
     )
     repo_context = json.dumps(source_files, ensure_ascii=True)
-    client = FreeTierLLMClient(
-        provider=provider,
-        api_key=api_key.strip(),
-        model=model.strip() or PROVIDER_PRESETS[provider]["default_model"],
-    )
+    if client is None:
+        client = FreeTierLLMClient(
+            provider=provider,
+            api_key=(api_key or "").strip() or None if is_local else api_key.strip(),
+            model=model.strip() or PROVIDER_PRESETS[provider]["default_model"],
+        )
+    variation = ""
+    if focus.strip():
+        variation += f"\nTask focus (shape the task around this): {focus.strip()}"
+    if avoid_titles:
+        variation += "\nDo NOT repeat these existing tasks: " + "; ".join(avoid_titles)
     architect = client.complete_json(
         "architect",
         (
@@ -336,7 +432,7 @@ def run_code_challenge(
             "target_modules (string), and acceptance_criteria (list of {cid, description}) "
             "using unique AC-1, AC-2, ... IDs. Make criteria observable and testable."
         ),
-        f"Feature request:\n{feature_request.strip()}\n\nSource files:\n{repo_context}",
+        f"Feature request:\n{feature_request.strip()}{variation}\n\nSource files:\n{repo_context}",
     )
     spec = _validate_spec(architect)
     spec_json = json.dumps(spec, ensure_ascii=True)
@@ -370,12 +466,47 @@ def run_code_challenge(
     syntax_diagnostics = _python_syntax_diagnostics(
         list(tests.items()) + list(solution.items())
     )
-    status = (
-        "STATIC_CHECKS_PASSED"
-        if not coverage["missing"] and not coverage["unknown"] and not syntax_diagnostics
-        else "NEEDS_REVIEW"
-    )
-    return {
+    execution = None
+    repairs = 0
+    if execution_enabled() and source_files and any(p.endswith(".py") for p in source_files):
+        execution = _execute_verification(source_files, tests, solution)
+        while not execution["reference_passes_all_runs"] and repairs < REPAIR_ROUNDS:
+            repairs += 1
+            fix = client.complete_json(
+                "ref_swe",
+                (
+                    "Your reference solution failed the acceptance tests. Fix the SOLUTION (not "
+                    "the tests). Return JSON {files: {path: text}} with the complete corrected "
+                    "files. Use only real repository paths and symbols."
+                ),
+                f"Task specification:\n{spec_json}\n\nTests:\n{json.dumps(tests)}\n\n"
+                f"Previous solution:\n{json.dumps(solution)}\n\n"
+                f"Test output:\n{execution['failure_output']}\n\nSource files:\n{repo_context}",
+            )
+            if isinstance(fix, dict) and fix.get("files"):
+                solution = _validate_patch_files(fix["files"], "reference solution")
+                execution = _execute_verification(source_files, tests, solution)
+            else:
+                break
+        syntax_diagnostics = _python_syntax_diagnostics(
+            list(tests.items()) + list(solution.items())
+        )
+
+    novelty = novelty_score(spec, previous_specs or [])
+    static_ok = not coverage["missing"] and not coverage["unknown"] and not syntax_diagnostics
+    if execution is not None:
+        verified = (
+            static_ok
+            and execution["fail_to_pass_verified"]
+            and execution["reference_passes_all_runs"]
+            and execution["baseline_tests_still_pass"]
+            and execution["mutation_kill_rate"] >= 0.6
+            and novelty >= 0.35
+        )
+        status = "VERIFIED" if verified else "REJECTED"
+    else:
+        status = "STATIC_CHECKS_PASSED" if static_ok else "NEEDS_REVIEW"
+    result = {
         "task_spec": spec,
         "tests": tests,
         "reference_solution": solution,
@@ -383,12 +514,57 @@ def run_code_challenge(
             "status": status,
             "provider": provider,
             "model": client.model,
-            "automatically_executed": False,
+            "focus": focus or None,
+            "novelty_vs_previous": novelty,
+            "automatically_executed": execution is not None,
+            "network_isolated_sandbox": network_isolated() if execution is not None else None,
+            "repair_rounds_used": repairs,
+            "execution": execution,
             "criteria_coverage": coverage,
             "python_syntax_diagnostics": syntax_diagnostics,
-            "notes": [
-                "Generated test files are not executed by the hosted app.",
-                "Run the generated tests in a trusted, isolated environment before using the task to score a model.",
-            ],
+            "notes": (
+                ["Tests were executed in a resource-limited sandbox (no env secrets)."]
+                if execution is not None
+                else [
+                    "Execution is disabled (set VERIFORGE_EXECUTE=1 on an isolated server).",
+                    "Run the generated tests in a trusted, isolated environment before scoring a model.",
+                ]
+            ),
         },
+    }
+    if output_dir:
+        result["bundle_path"] = str(write_task_bundle(
+            result, source_files, output_dir,
+            {"source": repository_url.strip() or "uploaded archive", "ref": revision.strip() or None},
+        ))
+    return result
+
+
+def _execute_verification(source_files: Dict[str, str], tests: Dict[str, str], solution: Dict[str, str]) -> dict:
+    """Fail-to-pass, pass-to-pass, repeatability and mutation checks, all by real execution."""
+    validator = VeriForgeValidator(source_files, repeat_runs=3)
+    has_existing_tests = any(p.startswith("tests/") or "/tests/" in p for p in source_files)
+    if has_existing_tests:
+        baseline_ok, _ = validator.run_suite([])
+    else:
+        baseline_ok = True
+    premature_pass, _ = validator.run_suite([tests])
+    runs = [validator.run_suite([solution, tests], seed) for seed in range(0, 3)]
+    reference_ok = all(ok for ok, _ in runs)
+    failure = next((out for ok, out in runs if not ok), "")
+    # Existing tests must still pass with the reference patch applied.
+    regression_ok = True
+    if has_existing_tests and reference_ok:
+        regression_ok, _ = validator.run_suite([solution])
+    kill = validator._mutation_kill_rate(
+        type("P", (), {"files": solution})(), type("P", (), {"files": tests})()
+    ) if reference_ok else 0.0
+    return {
+        "fail_to_pass_verified": not premature_pass,
+        "reference_passes_all_runs": reference_ok,
+        "baseline_tests_still_pass": baseline_ok and regression_ok,
+        "repeat_runs": 3,
+        "mutation_kill_rate": kill,
+        "mutants_tested": validator.last_mutation_stats["mutants"],
+        "failure_output": failure[-1500:],
     }
