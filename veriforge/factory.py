@@ -13,7 +13,16 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Dict, Iterable, Tuple
 
-from veriforge.engine import FreeTierLLMClient, LOCAL_PROVIDERS, PROVIDER_PRESETS, VeriForgeValidator
+from veriforge.engine import (
+    FreeTierLLMClient,
+    LOCAL_PROVIDERS,
+    PROVIDER_PRESETS,
+    ProviderError,
+    VeriForgeValidator,
+    default_model,
+    guard_custom_url,
+    probe_provider,
+)
 from veriforge.novelty import novelty_score
 from veriforge.sandbox import execution_enabled, network_isolated
 
@@ -383,6 +392,7 @@ def run_code_challenge(
     previous_specs: list | None = None,
     output_dir: str | Path | None = None,
     client=None,
+    base_url: str = "",
 ) -> dict:
     """Generate a task bundle; verify it by sandboxed execution when enabled."""
     if not feature_request or not feature_request.strip():
@@ -391,14 +401,21 @@ def run_code_challenge(
         raise ValueError(f"Unsupported coding-task provider: {provider}")
     provider_name = PROVIDER_LABELS[provider]
     is_local = provider in LOCAL_PROVIDERS
+    # A key typed in the UI wins; otherwise fall back to the server-side secret
+    # (GEMINI_API_KEY / HF_TOKEN) so a hosted deployment can hold the key itself.
+    env_var = PROVIDER_PRESETS[provider]["env_key"]
+    credential_value = (api_key or "").strip() or (os.getenv(env_var, "").strip() if env_var else "")
     if not is_local:
-        if not api_key or not api_key.strip():
+        if not credential_value:
             credential = (
                 "Google AI Studio API key"
                 if provider == "google_ai_studio"
                 else "Hugging Face token"
             )
-            raise ValueError(f"A {credential} is required for coding tasks.")
+            raise ValueError(
+                f"A {credential} is required for coding tasks. Paste one into the API key field"
+                f" or set {env_var} on the server."
+            )
         if not consent_to_send_source:
             raise ValueError(
                 f"Confirm that you want to send the selected source files to {provider_name}."
@@ -406,18 +423,29 @@ def run_code_challenge(
 
     if bool(archive_path) == bool(repository_url.strip()):
         raise ValueError("Provide either a ZIP upload or a GitHub repository URL, not both.")
+
+    # Resolve the model endpoint and check it BEFORE downloading/reading the repository, so a
+    # wrong or unreachable server fails fast with a specific message instead of a vague error.
+    if client is None:
+        resolved_url = guard_custom_url(base_url) if (base_url or "").strip() else None
+        client = FreeTierLLMClient(
+            provider=provider,
+            api_key=credential_value or None if is_local else credential_value,
+            model=(model or "").strip() or default_model(provider),
+            base_url=resolved_url,
+        )
+        if is_local and os.getenv("VERIFORGE_PREFLIGHT", "1").lower() not in {"0", "false", "no"}:
+            status = probe_provider(provider, credential_value or None, resolved_url, client.model)
+            if not status["ok"]:
+                raise ProviderError(
+                    status["message"], kind=status["kind"], provider=provider, url=status["url"]
+                )
     source_files = (
         read_github_codebase(repository_url, revision, github_token)
         if repository_url.strip()
         else read_codebase(archive_path)
     )
     repo_context = json.dumps(source_files, ensure_ascii=True)
-    if client is None:
-        client = FreeTierLLMClient(
-            provider=provider,
-            api_key=(api_key or "").strip() or None if is_local else api_key.strip(),
-            model=model.strip() or PROVIDER_PRESETS[provider]["default_model"],
-        )
     variation = ""
     if focus.strip():
         variation += f"\nTask focus (shape the task around this): {focus.strip()}"

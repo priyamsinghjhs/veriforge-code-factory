@@ -4,6 +4,7 @@ import urllib.error
 
 import gradio as gr
 
+from veriforge.engine import ProviderError, default_model, default_provider, probe_provider
 from veriforge.factory import PROVIDER_LABELS, TASK_FOCUS_AREAS, run_code_challenge
 from veriforge.novelty import pairwise_diversity
 from veriforge.sandbox import execution_enabled, network_isolated
@@ -24,6 +25,7 @@ def create_code_challenge(
     model: str,
     consent_to_send_source: bool,
     provider: str = "google_ai_studio",
+    base_url: str = "",
 ):
     provider_name = PROVIDER_LABELS.get(provider, provider)
     try:
@@ -31,21 +33,22 @@ def create_code_challenge(
             source_archive,
             feature_request,
             api_key,
-            model=model,
+            model=model or "",
+            base_url=base_url or "",
             consent_to_send_source=consent_to_send_source,
             repository_url=repository_url,
             revision=revision,
             github_token=github_token,
             provider=provider,
         )
-    except ValueError as exc:
+    except ValueError as exc:  # includes ProviderError, whose message already says what to fix
         raise gr.Error(str(exc)) from exc
     except urllib.error.HTTPError as exc:
         raise gr.Error(
             f"{provider_name} returned HTTP {exc.code}. Check the API key/token, model, and quota."
         ) from exc
     except urllib.error.URLError as exc:
-        raise gr.Error(f"Could not reach {provider_name}. Check your internet connection.") from exc
+        raise gr.Error(f"Could not reach {provider_name}: {exc.reason}.") from exc
     except TimeoutError as exc:
         raise gr.Error(f"{provider_name} timed out. Try again in a moment.") from exc
     return (
@@ -78,8 +81,10 @@ def provider_description(provider: str) -> str:
         )
     if provider == "openai_compatible":
         return (
-            "Any local OpenAI-compatible server (vLLM, llama.cpp, LM Studio). Set `LLM_BASE_URL` "
-            "and `LLM_MODEL` on the server. No key needed unless your server requires one."
+            "Any OpenAI-compatible server (vLLM, llama.cpp, LM Studio). Set `LLM_BASE_URL` and "
+            "`LLM_MODEL` on the server, or paste a public URL into **Server URL**. This server must "
+            "be able to reach it: `localhost` on a hosted deployment is the host, not your computer. "
+            "No key needed unless your server requires one."
         )
     if provider == "huggingface_inference":
         return (
@@ -93,21 +98,59 @@ def provider_description(provider: str) -> str:
     )
 
 
+def _pick_model(models: list, current: str) -> str:
+    """Keep the user's choice; otherwise prefer a code-tuned model from the server's list."""
+    if current:
+        return current
+    for name in models:
+        if "coder" in name.lower() or "code" in name.lower():
+            return name
+    return models[0] if models else ""
+
+
+def check_provider_ui(provider: str, api_key: str, base_url: str, model: str):
+    """Test the selected provider and fill the model list. Never raises."""
+    model = (model or "").strip()
+    status = probe_provider(provider, (api_key or "").strip() or None, (base_url or "").strip() or None,
+                            model or None)
+    models = status["models"]
+    note = ""
+    if status["ok"] and models and status["model_available"] is False:
+        model = _pick_model(models, "")
+        note = f" Using `{model}` instead."
+    elif status["ok"] and models and not model and status["model_available"]:
+        model = status["model"]
+    icon = "✅" if status["ok"] and status["kind"] == "ok" else ("⚠️" if status["ok"] else "❌")
+    text = f"{icon} {status['message']}{note}"
+    return text, gr.Dropdown(choices=models, value=model or None, allow_custom_value=True)
+
+
+def on_provider_change(provider: str, api_key: str, base_url: str, model: str):
+    text, dropdown = check_provider_ui(provider, api_key, base_url, "")
+    return provider_description(provider), text, dropdown
+
+
 def create_variation_suite(archive, repository_url, revision, github_token, feature_request,
-                           api_key, model, consent, provider, count):
+                           api_key, model, consent, provider, count, base_url=""):
     """Generate several different tasks for one codebase and report diversity."""
     count = max(1, min(int(count), len(TASK_FOCUS_AREAS)))
     specs, rows = [], []
     for i in range(count):
         try:
             result = run_code_challenge(
-                archive, feature_request, api_key, model=model, consent_to_send_source=consent,
+                archive, feature_request, api_key, model=model or "", consent_to_send_source=consent,
                 repository_url=repository_url, revision=revision, github_token=github_token,
                 provider=provider, focus=TASK_FOCUS_AREAS[i],
                 avoid_titles=[s["title"] for s in specs], previous_specs=specs,
+                base_url=base_url or "",
             )
-        except ValueError as exc:
+        except ProviderError as exc:  # the model server is the problem: every task would fail
             raise gr.Error(str(exc)) from exc
+        except ValueError as exc:
+            if not specs and i == 0:  # bad input (no repo, no key, ...): nothing to salvage
+                raise gr.Error(str(exc)) from exc
+            rows.append({"focus": TASK_FOCUS_AREAS[i], "error": str(exc)})
+            continue
         specs.append(result["task_spec"])
         rows.append({
             "focus": TASK_FOCUS_AREAS[i], "title": result["task_spec"]["title"],
@@ -116,19 +159,31 @@ def create_variation_suite(archive, repository_url, revision, github_token, feat
         })
     summary = {
         "tasks": count,
-        "verified": sum(r["status"] == "VERIFIED" for r in rows),
+        "failed": sum("error" in r for r in rows),
+        "verified": sum(r.get("status") == "VERIFIED" for r in rows),
         "pairwise_diversity": pairwise_diversity(specs),
     }
     return json.dumps(summary, indent=2), json.dumps(rows, indent=2)
 
 
 def health() -> dict:
+    """Server status. Reports which providers are configured (booleans/host names only, no secrets)."""
     return {
         "status": "ok",
         "execution_enabled": execution_enabled(),
         "network_isolated_sandbox": network_isolated(),
-        "default_local_model": os.getenv("OLLAMA_MODEL", "qwen2.5-coder:7b"),
+        "default_provider": DEFAULT_PROVIDER,
+        "default_local_model": default_model("ollama"),
+        "configured": {
+            "ollama_host": os.getenv("OLLAMA_HOST") or "(unset; defaults to localhost:11434)",
+            "llm_base_url_set": bool(os.getenv("LLM_BASE_URL")),
+            "gemini_key_set": bool(os.getenv("GEMINI_API_KEY")),
+            "hf_token_set": bool(os.getenv("HF_TOKEN")),
+        },
     }
+
+
+DEFAULT_PROVIDER = default_provider()
 
 
 with gr.Blocks(title="VeriForge | Coding & Visual Task Factory") as demo:
@@ -143,23 +198,24 @@ with gr.Blocks(title="VeriForge | Coding & Visual Task Factory") as demo:
         gr.Markdown(
             "Upload a source ZIP or connect a GitHub repository, then describe any feature "
             "you want to add. The factory creates requirements, acceptance tests, and a "
-            "reference patch. No repository or generated code is executed by this app."
+            "reference patch. Generated tests run only inside the resource-limited sandbox "
+            "(see Server status for whether network isolation is active)."
         )
         code_provider = gr.Dropdown(
             choices=[(label, key) for key, label in PROVIDER_LABELS.items()],
-            value=os.getenv("DEFAULT_PROVIDER", "ollama"),
+            value=DEFAULT_PROVIDER,
             label="Coding-task model provider",
         )
-        provider_info = gr.Markdown(provider_description(os.getenv("DEFAULT_PROVIDER", "ollama")))
+        provider_info = gr.Markdown(provider_description(DEFAULT_PROVIDER))
+        provider_status = gr.Markdown("Checking the selected provider...")
         provider_credential = gr.Textbox(
             type="password",
             label="API key / token (not needed for local models)",
             placeholder="Leave blank for Ollama / local servers",
         )
-        code_provider.change(
-            fn=provider_description,
-            inputs=code_provider,
-            outputs=provider_info,
+        server_url = gr.Textbox(
+            label="Server URL (optional; Ollama / OpenAI-compatible only)",
+            placeholder="https://your-tunnel.example.com  (default comes from OLLAMA_HOST / LLM_BASE_URL)",
         )
         code_archive = gr.File(
             label="Source repository ZIP (optional; up to 100 KB of source files)",
@@ -186,11 +242,20 @@ with gr.Blocks(title="VeriForge | Coding & Visual Task Factory") as demo:
             lines=3,
         )
         with gr.Row():
-            code_model = gr.Textbox(
-                value="",
-                label="Model ID override (optional)",
-                placeholder="Leave blank to use the selected provider's default",
+            code_model = gr.Dropdown(
+                choices=[],
+                value=None,
+                allow_custom_value=True,
+                label="Model ID (optional; type one or use Test connection to list the server's models)",
             )
+            test_button = gr.Button("Test connection & list models")
+        test_inputs = [code_provider, provider_credential, server_url, code_model]
+        test_button.click(fn=check_provider_ui, inputs=test_inputs, outputs=[provider_status, code_model])
+        code_provider.change(
+            fn=on_provider_change, inputs=test_inputs,
+            outputs=[provider_info, provider_status, code_model],
+        )
+        demo.load(fn=check_provider_ui, inputs=test_inputs, outputs=[provider_status, code_model])
         source_consent = gr.Checkbox(
             label="I consent to send the selected source files and feature request to the selected inference provider.",
             value=False,
@@ -214,6 +279,7 @@ with gr.Blocks(title="VeriForge | Coding & Visual Task Factory") as demo:
                 code_model,
                 source_consent,
                 code_provider,
+                server_url,
             ],
             outputs=[code_spec, code_audit, code_solution, code_tests],
         )
@@ -231,7 +297,8 @@ with gr.Blocks(title="VeriForge | Coding & Visual Task Factory") as demo:
         suite_button.click(
             fn=create_variation_suite,
             inputs=[code_archive, repository_url, revision, github_token, feature_request,
-                    provider_credential, code_model, source_consent, code_provider, suite_count],
+                    provider_credential, code_model, source_consent, code_provider, suite_count,
+                    server_url],
             outputs=[suite_summary, suite_tasks],
         )
 

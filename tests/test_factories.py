@@ -269,6 +269,47 @@ class CodingFormErrorTests(unittest.TestCase):
         self.assertIn("API key", str(raised.exception))
 
 
+class ProviderUiTests(unittest.TestCase):
+    def test_unreachable_provider_error_is_shown_verbatim_not_as_internet_trouble(self):
+        from veriforge.engine import ProviderError
+
+        message = "Could not connect to Local OpenAI-compatible server at http://localhost:8000: refused."
+        with patch("app.run_code_challenge", side_effect=ProviderError(message, kind="unreachable")):
+            with self.assertRaises(gr.Error) as raised:
+                create_code_challenge(
+                    None, "https://github.com/o/r", "", "", "Add a feature", "", "", True,
+                    "openai_compatible",
+                )
+        self.assertIn("localhost:8000", str(raised.exception))
+        self.assertNotIn("internet connection", str(raised.exception))
+
+    def test_blank_model_from_the_dropdown_is_accepted(self):
+        with patch("app.run_code_challenge", side_effect=ValueError("stop")) as run:
+            with self.assertRaises(gr.Error):
+                create_code_challenge(None, "", "", "", "Add a feature", "", None, True, "ollama")
+        self.assertEqual(run.call_args.kwargs["model"], "")
+
+    def test_check_provider_ui_reports_failure_without_raising(self):
+        from app import check_provider_ui
+
+        status = {"ok": False, "kind": "unreachable", "message": "refused", "models": [],
+                  "model_available": None, "model": "m", "url": "u"}
+        with patch("app.probe_provider", return_value=status):
+            text, _dropdown = check_provider_ui("ollama", "", "", "")
+        self.assertTrue(text.startswith("\u274c"))
+        self.assertIn("refused", text)
+
+    def test_check_provider_ui_selects_an_installed_model_when_default_is_missing(self):
+        from app import check_provider_ui
+
+        status = {"ok": True, "kind": "model_not_found", "message": "Connected, model missing.",
+                  "models": ["llama3:latest", "qwen2.5-coder:3b"], "model_available": False,
+                  "model": "qwen2.5-coder:7b", "url": "u"}
+        with patch("app.probe_provider", return_value=status):
+            text, _dropdown = check_provider_ui("openai_compatible", "", "", "")
+        self.assertIn("qwen2.5-coder:3b", text)
+
+
 class VisualTaskTests(unittest.TestCase):
     def test_seed_recreates_chart_and_independently_computed_answer(self):
         first = generate_visual_task(VISUAL_TASK_CHOICES[0], 91)

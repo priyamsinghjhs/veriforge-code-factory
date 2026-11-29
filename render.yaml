@@ -1,0 +1,17 @@
+# Optional Render Blueprint (New + > Blueprint). Render has no GPU and no Ollama, so this uses a
+# hosted model provider. Secrets are marked sync:false: Render asks for them in the dashboard.
+services:
+  - type: web
+    name: veriforge-code-factory
+    runtime: docker
+    plan: starter
+    healthCheckPath: /
+    envVars:
+      - key: DEFAULT_PROVIDER
+        value: google_ai_studio          # free tier key from https://aistudio.google.com/apikey
+      - key: GEMINI_API_KEY
+        sync: false                      # server-side key; visitors then don't need to paste one
+      - key: GRADIO_AUTH
+        sync: false                      # user:password. REQUIRED for a public URL: the app runs code
+      - key: VERIFORGE_EXECUTE
+        value: "1"
