@@ -93,7 +93,7 @@ class Basics(unittest.TestCase):
         self.assertIn("aistudio.google.com", str(ctx.exception))
 
     def test_no_local_providers_exist(self):
-        self.assertEqual(set(llm.PROVIDERS), {"google_ai_studio", "groq", "huggingface_inference"})
+        self.assertEqual(set(llm.PROVIDERS), {"ollama", "google_ai_studio", "groq", "huggingface_inference"})
 
 
 class ModelPicking(unittest.TestCase):

@@ -1,6 +1,7 @@
 """VeriForge: turn a feature request for your codebase into requirements, tests and a verified reference patch.
 
-One page. The model is a hosted API (Google AI Studio, Groq or Hugging Face), so nothing heavy runs here.
+One page. Uses LangChain + LangGraph. Can talk to a hosted API (Google AI Studio, Groq, Hugging Face)
+or a self-hosted open-source model running via Ollama on this same host (e.g. Render compute).
 """
 import json
 import os
@@ -20,13 +21,17 @@ from veriforge.llm import (
 )
 from veriforge.sandbox import execution_enabled, network_isolated
 
-BUILD = "v4-hosted-only"
+BUILD = "v5-ollama-ready"
 DEFAULT_PROVIDER = default_provider()
 
 
 def key_status(provider: str, api_key: str = "") -> str:
     """Say plainly whether this provider has a key and where it comes from."""
     cfg = PROVIDERS[provider]
+    if cfg.get("local"):
+        model = cfg.get("default_model", "")
+        return (f"✅ **{cfg['label']}**: no API key needed. Using local model `{model}` "
+                f"(set OLLAMA_MODEL to change). Click **Run model self-test** to confirm it works.")
     if (api_key or "").strip():
         source = "the key you pasted"
     elif server_key(provider):
@@ -112,7 +117,7 @@ with gr.Blocks(title="VeriForge | Coding Task Factory") as demo:
         "requirements, acceptance tests and a reference patch, then **runs them in a sandbox** to verify them."
     )
 
-    gr.Markdown("### 1. Model")
+    gr.Markdown("### 1. Feature and model\nDescribe what you want. Choose a free open-source model (Ollama) or a free hosted tier. Agents handle the rest, including large repositories.")
     provider = gr.Dropdown(
         choices=[(label, key) for key, label in PROVIDER_LABELS.items()],
         value=DEFAULT_PROVIDER,
@@ -127,7 +132,7 @@ with gr.Blocks(title="VeriForge | Coding Task Factory") as demo:
     with gr.Row():
         model = gr.Dropdown(
             choices=[], value=None, allow_custom_value=True,
-            label="Model (leave empty to auto-select one that works with your key)",
+            label="Model (choose from dropdown; auto-selected if empty)",
         )
         list_button = gr.Button("List models for my key")
     models_status = gr.Markdown("")
@@ -135,13 +140,13 @@ with gr.Blocks(title="VeriForge | Coding Task Factory") as demo:
     selftest_result = gr.Markdown("")
 
     gr.Markdown("### 2. Your code")
-    source_archive = gr.File(label="Source ZIP (up to 100 KB of source files)", file_types=[".zip"], type="filepath")
+    source_archive = gr.File(label="Source ZIP (large repos OK, up to 10 MB of source)", file_types=[".zip"], type="filepath")
     repository_url = gr.Textbox(label="…or a GitHub repository URL", placeholder="https://github.com/owner/repository")
     with gr.Row():
         revision = gr.Textbox(label="Branch, tag or commit (optional)")
         github_token = gr.Textbox(type="password", label="GitHub token (optional, private repos)")
 
-    gr.Markdown("### 3. Feature")
+    gr.Markdown("### Feature to implement")
     feature_request = gr.Textbox(
         label="Feature to implement", lines=3,
         placeholder="Describe the new feature and any important behaviour or constraints.",
@@ -173,8 +178,10 @@ with gr.Blocks(title="VeriForge | Coding Task Factory") as demo:
     with gr.Accordion("Server status", open=False):
         gr.JSON(value=health, label="/health")
     gr.Markdown(
-        "Your source is sent to the selected provider only after you give a key and consent. "
-        "Generated tests run only in a resource-limited sandbox (network-isolated when the host allows it)."
+        "Just describe the feature and pick a model. Agents explore large repositories on demand "
+        "(file tree + selective reads) so you do not have to shrink the codebase. "
+        "Prefer the free open-source Ollama option (no API key). Hosted free tiers also work. "
+        "Generated tests run only in a resource-limited sandbox."
     )
 
 

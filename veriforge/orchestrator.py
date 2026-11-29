@@ -24,6 +24,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional, TypedDict
 
 from langgraph.graph import END, START, StateGraph
+from veriforge.repo_explorer import RepoExplorer
 
 
 class FactoryState(TypedDict, total=False):
@@ -31,6 +32,7 @@ class FactoryState(TypedDict, total=False):
     feature_request: str
     variation: str
     repo_context: str
+    repo_summary: str
     source_files: Dict[str, str]
     run_execution: bool
     # produced by the nodes
@@ -82,7 +84,7 @@ def build_factory_graph(client: Any, repair_rounds: int):
                 "using unique AC-1, AC-2, ... IDs. Make criteria observable and testable."
             ),
             f"Feature request:\n{state['feature_request'].strip()}{state.get('variation', '')}"
-            f"\n\nSource files:\n{state['repo_context']}",
+            f"\n\n{state.get('repo_summary', 'No repository summary available.')}",
         )
         spec = f._validate_spec(raw)
         return {"spec": spec, "spec_json": json.dumps(spec, ensure_ascii=True)}
@@ -97,7 +99,7 @@ def build_factory_graph(client: Any, repair_rounds: int):
                 "text}}. Include every acceptance criterion ID (for example AC-1) in its "
                 "corresponding test name or comment. Do not invent existing modules or symbols."
             ),
-            f"Task specification:\n{state['spec_json']}\n\nSource files:\n{state['repo_context']}",
+            f"Task specification:\n{state['spec_json']}\n\n{state.get('repo_summary', '')}",
         )
         if not isinstance(raw, dict):
             raise ValueError("The generated tests response must be a JSON object.")
@@ -113,7 +115,7 @@ def build_factory_graph(client: Any, repair_rounds: int):
                 "Use only real repository paths and symbols; new files are allowed. Do not "
                 "include tests in this patch."
             ),
-            f"Task specification:\n{state['spec_json']}\n\nSource files:\n{state['repo_context']}",
+            f"Task specification:\n{state['spec_json']}\n\n{state.get('repo_summary', '')}",
         )
         if not isinstance(raw, dict):
             raise ValueError("The generated reference solution response must be a JSON object.")
@@ -201,6 +203,7 @@ def run_pipeline(
     feature_request: str,
     variation: str,
     source_files: Dict[str, str],
+    repo_summary: str = "",
     run_execution: bool,
     repair_rounds: int,
 ) -> FactoryState:
@@ -210,6 +213,7 @@ def run_pipeline(
         "feature_request": feature_request,
         "variation": variation,
         "repo_context": json.dumps(source_files, ensure_ascii=True),
+        "repo_summary": repo_summary,
         "source_files": source_files,
         "run_execution": run_execution,
         "trace": [],

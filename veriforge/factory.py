@@ -29,9 +29,9 @@ TASK_FOCUS_AREAS = (
 )
 REPAIR_ROUNDS = int(os.getenv("VERIFORGE_REPAIR_ROUNDS", "2"))
 
-MAX_ARCHIVE_BYTES = 100_000
-MAX_GIT_ARCHIVE_BYTES = 5_000_000
-MAX_SOURCE_FILES = 50
+MAX_ARCHIVE_BYTES = 10_000_000
+MAX_GIT_ARCHIVE_BYTES = 50_000_000
+MAX_SOURCE_FILES = 500
 SOURCE_EXTENSIONS = {
     ".c",
     ".cc",
@@ -127,7 +127,7 @@ def _read_source_archive(archive: zipfile.ZipFile) -> Dict[str, str]:
         if item.file_size > MAX_ARCHIVE_BYTES:
             raise ValueError(f"Source file is too large: {relative_path}")
         if len(files) >= MAX_SOURCE_FILES:
-            raise ValueError("The ZIP may contain at most 50 source files.")
+            raise ValueError("The ZIP may contain at most 500 source files.")
         try:
             with archive.open(item) as source:
                 raw_content = source.read(MAX_ARCHIVE_BYTES + 1)
@@ -135,7 +135,7 @@ def _read_source_archive(archive: zipfile.ZipFile) -> Dict[str, str]:
                 raise ValueError(f"Source file is too large: {relative_path}")
             total_bytes += len(raw_content)
             if total_bytes > MAX_ARCHIVE_BYTES:
-                raise ValueError("The ZIP may contain at most 100 KB of source code.")
+                raise ValueError("The ZIP may contain at most 10 MB of source code.")
             content = raw_content.decode("utf-8")
         except UnicodeDecodeError as exc:
             raise ValueError(f"Source file must be UTF-8 text: {relative_path}") from exc
@@ -384,14 +384,16 @@ def run_code_challenge(
         raise ValueError("Provide either a ZIP upload or a GitHub repository URL, not both.")
     credential_value = ""
     if client is None:  # an injected client (library use, tests) brings its own credentials
+        is_local = bool(PROVIDERS[provider].get("local"))
         # A key typed in the UI wins; otherwise the server-side secret (GEMINI_API_KEY / GROQ_API_KEY / HF_TOKEN).
+        # Local providers (Ollama) need no key.
         credential_value = (api_key or "").strip() or server_key(provider)
-        if not credential_value:
+        if not is_local and not credential_value:
             raise ValueError(
                 f"An API key for {provider_name} is required. Paste one into the API key field or set "
                 f"{PROVIDERS[provider]['env_key']} on the server."
             )
-        if not consent_to_send_source:
+        if not is_local and not consent_to_send_source:
             raise ValueError(f"Confirm that you want to send the selected source files to {provider_name}.")
 
     # Build the client (and pick a model this key can really use) BEFORE downloading the repository,
@@ -412,15 +414,19 @@ def run_code_challenge(
 
     # The generate -> check -> execute -> repair loop is a LangGraph state graph (see orchestrator.py).
     from veriforge.orchestrator import run_pipeline
+    from veriforge.repo_explorer import RepoExplorer
 
     run_execution = bool(
         execution_enabled() and source_files and any(p.endswith(".py") for p in source_files)
     )
+    explorer = RepoExplorer(source_files)
+    repo_summary = explorer.summary(max_files=80)
     state = run_pipeline(
         client,
         feature_request=feature_request,
         variation=variation,
         source_files=source_files,
+        repo_summary=repo_summary,
         run_execution=run_execution,
         repair_rounds=REPAIR_ROUNDS,
     )

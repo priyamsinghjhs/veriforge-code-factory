@@ -1,10 +1,14 @@
-"""Hosted model access. One code path: LangChain ``ChatOpenAI`` against an OpenAI-compatible endpoint.
+"""Model access via LangChain. Supports both hosted APIs and a self-hosted open-source model (Ollama).
 
-Providers (all give a free key; none needs a model server on your host, so it works on Render):
+Providers:
 
-* ``google_ai_studio``  Gemini          https://aistudio.google.com/apikey
-* ``groq``              Llama / Qwen    https://console.groq.com/keys
-* ``huggingface_inference``             https://huggingface.co/settings/tokens
+* ``ollama``                 Open-source model running on this host (e.g. on Render compute). No API key.
+* ``google_ai_studio``       Gemini          https://aistudio.google.com/apikey
+* ``groq``                   Llama / Qwen    https://console.groq.com/keys
+* ``huggingface_inference``  https://huggingface.co/settings/tokens
+
+LangGraph orchestrates the pipeline (see orchestrator.py). Model calls use LangChain chat models
+(ChatOllama for the local open-source case, ChatOpenAI for OpenAI-compatible hosted endpoints).
 
 Model IDs go stale quickly, so the client asks the provider which models this key can use and picks a
 working one when the requested/default model is not available (see ``LLMClient.resolve_model``).
@@ -25,6 +29,15 @@ TEMPERATURE_POLICY = {
 }
 
 PROVIDERS: Dict[str, dict] = {
+    "ollama": {
+        "label": "Ollama (open-source model on this host)",
+        "base_url": os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/"),
+        "default_model": os.getenv("OLLAMA_MODEL", "qwen2.5-coder:1.5b"),
+        "env_key": "",
+        "key_url": "",
+        "json_mode": True,
+        "local": True,
+    },
     "google_ai_studio": {
         "label": "Google AI Studio (Gemini)",
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
@@ -66,12 +79,15 @@ class LLMError(ValueError):
 
 
 def default_provider() -> str:
-    """An explicit DEFAULT_PROVIDER wins; otherwise the first provider that has a key on the server."""
+    """An explicit DEFAULT_PROVIDER wins; otherwise prefer a local Ollama if active, else the first provider that has a key."""
     explicit = os.getenv("DEFAULT_PROVIDER", "").strip()
     if explicit in PROVIDERS:
         return explicit
+    host = os.getenv("OLLAMA_HOST", "")
+    if os.getenv("VERIFORGE_OLLAMA_ACTIVE") == "1" or host.startswith(("http://127.0.0.1", "http://localhost", "127.0.0.1", "localhost")):
+        return "ollama"
     for name, cfg in PROVIDERS.items():
-        if os.getenv(cfg["env_key"], "").strip():
+        if cfg.get("env_key") and os.getenv(cfg["env_key"], "").strip():
             return name
     return "google_ai_studio"
 
@@ -136,14 +152,18 @@ class LLMClient:
         cfg = PROVIDERS[provider]
         self.provider = provider
         self.name = cfg["label"]
-        self.base_url = cfg["base_url"].rstrip("/")
+        base = cfg["base_url"].rstrip("/")
+        if cfg.get("local") and not base.startswith(("http://", "https://")):
+            base = "http://" + base
+        self.base_url = base
         self.api_key = (api_key or "").strip() or server_key(provider)
         self.requested_model = (model or "").strip()
         self.model = self.requested_model or cfg["default_model"]
         self.json_mode = cfg["json_mode"]
-        self.timeout = float(os.getenv("LLM_TIMEOUT", "120"))
+        self.timeout = float(os.getenv("LLM_TIMEOUT", "1800" if cfg.get("local") else "120"))
         self._resolved = False
-        if not self.api_key:
+        self.local = bool(cfg.get("local"))
+        if not self.local and not self.api_key:
             raise LLMError(
                 f"No API key for {self.name}. Paste one into the API key field, or set "
                 f"{cfg['env_key']} on the server. Free key: {cfg['key_url']}",
@@ -152,6 +172,18 @@ class LLMClient:
 
     # -- model discovery ---------------------------------------------------------------------
     def list_models(self) -> List[str]:
+        if self.local:  # Ollama native /api/tags
+            url = self.base_url.rstrip("/") + "/api/tags"
+            request = urllib.request.Request(url, headers={"User-Agent": "veriforge/1.0"})
+            try:
+                with urllib.request.urlopen(request, timeout=min(self.timeout, 30)) as response:
+                    payload = json.loads(response.read(2_000_000))
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                raise self._network_error(exc) from exc
+            except ValueError as exc:
+                raise LLMError(f"{self.name} returned an unreadable model list.", provider=self.provider) from exc
+            models = payload.get("models") if isinstance(payload, dict) else []
+            return sorted({m.get("name", "") for m in models if isinstance(m, dict) and m.get("name")})
         request = urllib.request.Request(
             f"{self.base_url}/models",
             headers={"Authorization": f"Bearer {self.api_key}", "User-Agent": "veriforge/1.0"},
@@ -188,6 +220,12 @@ class LLMClient:
         have = {m.split(":")[0] if self.provider == "huggingface_inference" else m for m in available}
         if not available or wanted in have:
             return self.model
+        if self.local:
+            raise LLMError(
+                f"Model '{self.model}' is not installed in Ollama. Installed: {', '.join(available[:10]) or 'none'}. "
+                f"Run: ollama pull {self.model}",
+                kind="model_not_found", provider=self.provider,
+            )
         if not self.requested_model and self.provider == "huggingface_inference":
             return self.model  # no safe way to guess a routed model; let the request report it
         if self.requested_model:
@@ -203,6 +241,29 @@ class LLMClient:
 
     # -- generation ---------------------------------------------------------------------------
     def _chat_model(self, temperature: float, json_mode: bool):
+        if self.local:  # Ollama via langchain-ollama so we can set num_ctx and format=json
+            try:
+                from langchain_ollama import ChatOllama
+            except ImportError as exc:
+                raise LLMError(
+                    "langchain-ollama is not installed. Run: pip install -r requirements.txt",
+                    kind="config", provider=self.provider,
+                ) from exc
+            num_ctx = 8192
+            try:
+                num_ctx = max(2048, int(os.getenv("OLLAMA_NUM_CTX", "8192")))
+            except ValueError:
+                pass
+            kwargs = dict(
+                model=self.model,
+                base_url=self.base_url.rstrip("/"),
+                temperature=temperature,
+                num_ctx=num_ctx,
+                timeout=self.timeout,
+            )
+            if json_mode:
+                kwargs["format"] = "json"
+            return ChatOllama(**kwargs)
         try:
             from langchain_openai import ChatOpenAI
         except ImportError as exc:
