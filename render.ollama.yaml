@@ -1,0 +1,33 @@
+# OPTIONAL Render blueprint that bundles Ollama (needs 2-8 GB RAM, CPU only). The default render.yaml uses a hosted model API instead.
+# Use it by renaming it to render.yaml and pointing dockerfilePath at Dockerfile.ollama.
+# Render Blueprint: New + > Blueprint, pick this repo. One Docker web service that runs the app AND
+# Ollama (open-source model, no API key). Render has no GPU, so inference is CPU-only.
+#
+# RAM is what decides the model (weights + context + the app must fit):
+#   standard  (2 GB)  qwen2.5-coder:1.5b   cheapest that works; fine for trying it, weak output
+#   pro       (4 GB)  qwen2.5-coder:3b
+#   pro plus  (8 GB)  qwen2.5-coder:7b     recommended for useful tasks
+# Check current plan names/RAM/prices on Render's pricing page before choosing.
+services:
+  - type: web
+    name: veriforge-code-factory
+    runtime: docker
+    dockerfilePath: ./Dockerfile.ollama
+    plan: standard
+    healthCheckPath: /
+    # Keeps the downloaded model across deploys/restarts (otherwise it is re-downloaded each time).
+    disk:
+      name: ollama-models
+      mountPath: /data
+      sizeGB: 10
+    envVars:
+      - key: DEFAULT_PROVIDER
+        value: ollama
+      - key: OLLAMA_MODEL
+        value: qwen2.5-coder:1.5b
+      - key: OLLAMA_MODELS
+        value: /data/ollama
+      - key: VERIFORGE_EXECUTE
+        value: "1"
+      - key: GRADIO_AUTH
+        sync: false          # user:password. REQUIRED on a public URL: the app runs generated code

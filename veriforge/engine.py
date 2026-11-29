@@ -32,6 +32,12 @@ PROVIDER_PRESETS = {
         "default_model": "gemini-2.5-flash",
         "env_key": "GEMINI_API_KEY",
     },
+    # Open-weight models (Llama / Qwen) on Groq's free tier; OpenAI-compatible.
+    "groq": {
+        "base_url": "https://api.groq.com/openai/v1/chat/completions",
+        "default_model": "llama-3.3-70b-versatile",
+        "env_key": "GROQ_API_KEY",
+    },
     "huggingface_inference": {
         "base_url": "https://router.huggingface.co/v1/chat/completions",
         "default_model": "deepseek-ai/DeepSeek-V4.1-Flash:fastest",
@@ -66,6 +72,7 @@ PROVIDER_NAMES = {
     "ollama": "Local Ollama",
     "openai_compatible": "Local OpenAI-compatible server",
     "google_ai_studio": "Google AI Studio",
+    "groq": "Groq",
     "huggingface_inference": "Hugging Face Inference Providers",
 }
 
@@ -237,6 +244,8 @@ def default_provider() -> str:
         return explicit
     if os.getenv("GEMINI_API_KEY"):
         return "google_ai_studio"
+    if os.getenv("GROQ_API_KEY"):
+        return "groq"
     if os.getenv("HF_TOKEN"):
         return "huggingface_inference"
     if os.getenv("LLM_BASE_URL"):

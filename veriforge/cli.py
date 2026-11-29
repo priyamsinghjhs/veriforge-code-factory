@@ -18,7 +18,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--ref", default="", help="Optional branch, tag, or commit for --repo")
     parser.add_argument("--github-token", default="", help="Optional token for a private GitHub repository")
     parser.add_argument("--provider", default=default_provider(),
-                        help="ollama | openai_compatible | google_ai_studio | huggingface_inference "
+                        help="google_ai_studio | groq | huggingface_inference | ollama | openai_compatible "
                              "(default: first one configured on this machine)")
     parser.add_argument("--base-url", default="",
                         help="Server URL for ollama / openai_compatible (overrides OLLAMA_HOST / LLM_BASE_URL)")

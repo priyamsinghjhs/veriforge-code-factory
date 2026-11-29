@@ -1,5 +1,5 @@
 # Separate Ollama container (GPU-friendly). For a single self-contained container, run the image
-# directly instead:  docker build -t veriforge . && docker run -p 7860:7860 -v ollama:/data veriforge
+# directly instead:  docker build -f Dockerfile.ollama -t veriforge . && docker run -p 7860:7860 -v ollama:/data veriforge
 # docker compose up -d --build                      -> http://localhost:7860
 # docker compose --profile public up -d --build     -> also prints a public https URL (see logs)
 # GPU hosts: uncomment the deploy block under `ollama`.

@@ -149,6 +149,20 @@ class BundledReport(unittest.TestCase):
         self.assertIn("boom: cannot start", text)
 
 
+class GroqProvider(unittest.TestCase):
+    def test_groq_is_a_hosted_openai_compatible_provider(self):
+        from veriforge.engine import PROVIDER_PRESETS, default_provider
+        from veriforge.factory import CODE_LLM_PROVIDERS, PROVIDER_LABELS
+
+        self.assertIn("groq", CODE_LLM_PROVIDERS)
+        self.assertIn("groq", PROVIDER_LABELS)
+        client = FreeTierLLMClient(provider="groq", api_key="k")
+        self.assertEqual(client.base_url, "https://api.groq.com/openai/v1/chat/completions")
+        self.assertEqual(client.model, PROVIDER_PRESETS["groq"]["default_model"])
+        with patch.dict(os.environ, {"DEFAULT_PROVIDER": "", "GEMINI_API_KEY": "", "GROQ_API_KEY": "x"}):
+            self.assertEqual(default_provider(), "groq")
+
+
 class BackendSelection(unittest.TestCase):
     def test_env_forces_the_backend(self):
         with patch.dict(os.environ, {"VERIFORGE_LLM_BACKEND": "urllib"}):

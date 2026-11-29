@@ -27,16 +27,18 @@ from veriforge.novelty import novelty_score
 from veriforge.sandbox import execution_enabled, network_isolated
 
 CODE_LLM_PROVIDERS = (
+    "google_ai_studio",
+    "groq",
+    "huggingface_inference",
     "ollama",
     "openai_compatible",
-    "google_ai_studio",
-    "huggingface_inference",
 )
 PROVIDER_LABELS = {
+    "google_ai_studio": "Google AI Studio (Gemini, free key; works on Render)",
+    "groq": "Groq (open Llama/Qwen models, free key; works on Render)",
+    "huggingface_inference": "Hugging Face Inference Providers",
     "ollama": "Local Ollama (open-source model on this server)",
     "openai_compatible": "Local OpenAI-compatible server (vLLM / llama.cpp)",
-    "google_ai_studio": "Google AI Studio",
-    "huggingface_inference": "Hugging Face Inference Providers",
 }
 TASK_FOCUS_AREAS = (
     "a new business rule with edge cases",

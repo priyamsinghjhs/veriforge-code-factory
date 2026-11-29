@@ -34,7 +34,21 @@ Status is `VERIFIED` or `REJECTED`; without execution enabled it stays `STATIC_C
 CPU/memory/file/process limits, hard timeout, and no network via `unshare -rn` when the host
 allows it. `/health` and every audit report whether network isolation is active.
 
-## Architecture: LangGraph + LangChain + bundled Ollama
+## Deploy on Render (hosted model API, recommended)
+
+Render has no GPU, so a model running inside the container is slow and needs a lot of RAM. The default
+`render.yaml` + `Dockerfile` run only the app and call a hosted model:
+
+1. Push this folder to GitHub. 2. Render: **New + > Blueprint**, select the repo.
+3. Set `GEMINI_API_KEY` (free: https://aistudio.google.com/apikey) and `GRADIO_AUTH` (`user:password`).
+   For open-weight Llama/Qwen models instead, set `GROQ_API_KEY` (free: https://console.groq.com/keys)
+   and `DEFAULT_PROVIDER=groq`. Free tiers have rate limits, and Groq's per-minute token cap is low,
+   so big repositories fit better with Gemini.
+4. Open the URL, pick the provider, click **Run model self-test**.
+
+The pipeline is still LangGraph (`veriforge/orchestrator.py`) with LangChain model calls.
+
+## Architecture: LangGraph + LangChain
 
 ```
 START -> architect -> qa_author -> ref_swe -> check -> execute -> finalize -> END
@@ -54,7 +68,12 @@ START -> architect -> qa_author -> ref_swe -> check -> execute -> finalize -> EN
   The web port opens at once; the model downloads in the background and the UI says
   "still downloading" until it is ready.
 
-## Deploy on Render (open-source model, no API key)
+## Optional: bundled Ollama (own big CPU/GPU host)
+
+`Dockerfile.ollama` + `render.ollama.yaml` bundle Ollama into the container (see the notes below).
+Not recommended on Render: no GPU, and the model needs 2-8 GB RAM.
+
+### Render with bundled Ollama
 
 1. Push this folder to a GitHub repo. 2. Render: **New + > Blueprint**, select the repo.
 3. Enter `GRADIO_AUTH` as `user:password` when asked (required: the app runs generated code).

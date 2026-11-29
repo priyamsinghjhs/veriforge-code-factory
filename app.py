@@ -99,6 +99,12 @@ def provider_description(provider: str) -> str:
             "be able to reach it: `localhost` on a hosted deployment is the host, not your computer. "
             "No key needed unless your server requires one."
         )
+    if provider == "groq":
+        return (
+            "Use a Groq API key (free tier, open-weight Llama / Qwen models, very fast). "
+            "[Get a key](https://console.groq.com/keys). Free-tier token-per-minute limits are low, "
+            "so large repositories may be rejected; Google AI Studio handles bigger inputs."
+        )
     if provider == "huggingface_inference":
         return (
             "Use a Hugging Face token with **Make calls to Inference Providers** permission. "
@@ -220,7 +226,7 @@ with gr.Blocks(title="VeriForge | Coding & Visual Task Factory") as demo:
         "# VeriForge: Coding & Visual Task Factory\n"
         "Create coding challenges with reference solutions for your codebase, or generate "
         "synthetic charts with known answers to evaluate visual understanding. "
-        "Visual tasks run offline; coding tasks default to a free open-source model hosted locally."
+        "Visual tasks run offline; coding tasks use the model provider you pick below (a free Google AI Studio or Groq key works on any host)."
     )
 
     bundled_status = gr.Markdown(bundled_ollama_report())
