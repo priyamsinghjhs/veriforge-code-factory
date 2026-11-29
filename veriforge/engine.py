@@ -414,6 +414,28 @@ class FaithfulnessAudit:
     diagnostics: List[str] = field(default_factory=list)
 
 
+def default_backend() -> str:
+    """Which HTTP stack makes the model calls: ``langchain`` or the zero-dependency ``urllib`` client.
+
+    VERIFORGE_LLM_BACKEND wins; otherwise LangChain is used whenever it is installed.
+    """
+    forced = os.getenv("VERIFORGE_LLM_BACKEND", "").strip().lower()
+    if forced in ("langchain", "urllib"):
+        return forced
+    import importlib.util
+
+    return "langchain" if importlib.util.find_spec("langchain_core") else "urllib"
+
+
+def local_model_pull_status() -> str:
+    """State of the background model download started by scripts/run_stack.sh ('' when not used)."""
+    path = os.getenv("VERIFORGE_PULL_STATUS", "/tmp/veriforge-model-pull.status")
+    try:
+        return Path(path).read_text(encoding="utf-8").strip()[:200]
+    except OSError:
+        return ""
+
+
 class FreeTierLLMClient:
     """Zero-dependency client for OpenAI-compatible inference APIs."""
 
@@ -423,9 +445,11 @@ class FreeTierLLMClient:
         api_key: Optional[str] = None,
         model: Optional[str] = None,
         base_url: Optional[str] = None,
+        backend: Optional[str] = None,
     ) -> None:
         preset = PROVIDER_PRESETS.get(provider, PROVIDER_PRESETS["google_ai_studio"])
         self.provider = provider
+        self.backend = backend or default_backend()
         # LLM_BASE_URL / LLM_MODEL / LLM_API_KEY configure ONLY the OpenAI-compatible provider.
         # They used to override every provider, which pointed Google/Hugging Face calls at the
         # local server and sent the local server's key to the cloud provider.
@@ -461,6 +485,10 @@ class FreeTierLLMClient:
             ) from exc
 
     def complete_json(self, role: str, system_prompt: str, user_prompt: str, seed: Optional[int] = None) -> dict:
+        if self.backend == "langchain":
+            from veriforge.lc_client import langchain_complete_json
+
+            return langchain_complete_json(self, role, system_prompt, user_prompt, seed)
         temperature = TEMPERATURE_POLICY[role]
         payload = {
             "model": self.model,
@@ -562,6 +590,11 @@ def probe_provider(
         return result
 
     listed = _model_listed(client.model, names, provider)
+    if provider == "ollama" and not names and local_model_pull_status().startswith("pulling"):
+        result.update(models=[], model_available=False, ok=False, kind="model_not_found", message=(
+            f"Ollama is running at {result['url']}, but it is still downloading '{client.model}' "
+            "(first start only, can take several minutes). Try again shortly."))
+        return result
     result.update(models=names, model_available=listed if names else None)
     if names and not listed:
         if provider == "ollama":
@@ -569,6 +602,9 @@ def probe_provider(
         else:
             fix = " Pick one from the list."
         sample = ", ".join(names[:8]) + (" ..." if len(names) > 8 else "")
+        if provider == "ollama" and local_model_pull_status().startswith("pulling"):
+            fix = (f" The server is still downloading '{client.model}' (first start only, can take "
+                   "several minutes); try again shortly.")
         result.update(ok=not local, kind="model_not_found", message=(
             f"Connected to {name}, but model '{client.model}' is not available there.{fix} "
             f"Available: {sample}"))

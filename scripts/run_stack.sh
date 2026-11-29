@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Starts the bundled Ollama server (when wanted), downloads the model in the background, and runs
+# the app in the foreground. The web port opens immediately so the host's health check passes while
+# a multi-GB model is still downloading; the UI shows "still downloading" until it is ready.
+set -uo pipefail
+cd /app
+
+MODEL="${OLLAMA_MODEL:-qwen2.5-coder:1.5b}"
+NUM_CTX="${OLLAMA_NUM_CTX:-8192}"
+STATUS_FILE="${VERIFORGE_PULL_STATUS:-/tmp/veriforge-model-pull.status}"
+export OLLAMA_MODEL="$MODEL" OLLAMA_NUM_CTX="$NUM_CTX" VERIFORGE_PULL_STATUS="$STATUS_FILE"
+
+# Decide whether to run Ollama inside this container.
+#   VERIFORGE_EMBEDDED_OLLAMA=1|0 forces it; "auto" runs it unless the config points elsewhere
+#   (a cloud DEFAULT_PROVIDER, or OLLAMA_HOST set to another machine such as docker-compose's "ollama").
+case "$(echo "${VERIFORGE_EMBEDDED_OLLAMA:-auto}" | tr '[:upper:]' '[:lower:]')" in
+  1|true|yes|on) START=1 ;;
+  0|false|no|off) START=0 ;;
+  *)
+    HOST="${OLLAMA_HOST:-127.0.0.1:11434}"
+    if [ "${DEFAULT_PROVIDER:-ollama}" != "ollama" ]; then START=0
+    elif [[ "$HOST" =~ ^(https?://)?(127\.0\.0\.1|localhost|0\.0\.0\.0)(:|/|$) ]]; then START=1
+    else START=0; fi ;;
+esac
+
+if [ "$START" = "1" ]; then
+  export OLLAMA_HOST="127.0.0.1:11434"
+  export DEFAULT_PROVIDER="${DEFAULT_PROVIDER:-ollama}"
+  # CPU hosts: one model, one request at a time, keep it loaded so only the first call is slow.
+  export OLLAMA_KEEP_ALIVE="${OLLAMA_KEEP_ALIVE:-24h}"
+  export OLLAMA_NUM_PARALLEL="${OLLAMA_NUM_PARALLEL:-1}"
+  export OLLAMA_MAX_LOADED_MODELS="${OLLAMA_MAX_LOADED_MODELS:-1}"
+  export OLLAMA_CONTEXT_LENGTH="$NUM_CTX"
+  echo "[stack] embedded Ollama on $OLLAMA_HOST, model=$MODEL, models dir=${OLLAMA_MODELS:-default}"
+
+  # Tiny supervisor: if Ollama is OOM-killed it comes back instead of leaving a dead app.
+  ( while true; do ollama serve >>/tmp/ollama.log 2>&1; echo "[stack] ollama exited, restarting" >&2; sleep 2; done ) &
+
+  (
+    echo "pulling" > "$STATUS_FILE"
+    for _ in $(seq 1 60); do curl -fs "http://127.0.0.1:11434/api/tags" >/dev/null 2>&1 && break; sleep 1; done
+    ok=0
+    if ollama show "$MODEL" >/dev/null 2>&1; then ok=1; else
+      for attempt in 1 2 3; do
+        echo "[stack] pulling $MODEL (attempt $attempt)"
+        if ollama pull "$MODEL" >>/tmp/ollama-pull.log 2>&1; then ok=1; break; fi
+        sleep 10
+      done
+    fi
+    if [ "$ok" = "1" ]; then
+      echo "ready" > "$STATUS_FILE"
+      echo "[stack] model ready; warming it up"
+      curl -s "http://127.0.0.1:11434/api/generate" -d \
+        "{\"model\":\"$MODEL\",\"prompt\":\"ok\",\"stream\":false,\"options\":{\"num_predict\":1,\"num_ctx\":$NUM_CTX}}" \
+        >/dev/null 2>&1 || true
+    else
+      echo "failed: could not download $MODEL (see /tmp/ollama-pull.log)" > "$STATUS_FILE"
+    fi
+  ) &
+else
+  echo "[stack] not starting Ollama (provider=${DEFAULT_PROVIDER:-auto}, host=${OLLAMA_HOST:-unset})"
+fi
+
+exec python app.py

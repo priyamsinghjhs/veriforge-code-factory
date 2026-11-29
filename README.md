@@ -34,6 +34,53 @@ Status is `VERIFIED` or `REJECTED`; without execution enabled it stays `STATIC_C
 CPU/memory/file/process limits, hard timeout, and no network via `unshare -rn` when the host
 allows it. `/health` and every audit report whether network isolation is active.
 
+## Architecture: LangGraph + LangChain + bundled Ollama
+
+```
+START -> architect -> qa_author -> ref_swe -> check -> execute -> finalize -> END
+                                                 |        |  ^
+                                                 |        v  |
+                                                 |       repair   (bounded by VERIFORGE_REPAIR_ROUNDS)
+                                                 +--> finalize    (no Python repo / execution off)
+```
+
+* `veriforge/orchestrator.py` - the pipeline as a LangGraph `StateGraph`. Every node is timed;
+  the per-node trace is returned in `audit.orchestration.trace`.
+* `veriforge/lc_client.py` - model calls through LangChain: `ChatOllama` for Ollama (sets
+  `num_ctx`, so the repository in the prompt is not silently truncated) and `ChatOpenAI` for
+  Google AI Studio / Hugging Face / vLLM / llama.cpp. Errors keep the same actionable messages.
+  `VERIFORGE_LLM_BACKEND=urllib` switches back to the zero-dependency client.
+* The Docker image contains the app **and** Ollama (`scripts/start.sh`, `scripts/run_stack.sh`).
+  The web port opens at once; the model downloads in the background and the UI says
+  "still downloading" until it is ready.
+
+## Deploy on Render (open-source model, no API key)
+
+1. Push this folder to a GitHub repo. 2. Render: **New + > Blueprint**, select the repo.
+3. Enter `GRADIO_AUTH` as `user:password` when asked (required: the app runs generated code).
+4. Wait for the first deploy; open the URL, then **Test connection** shows when the model is ready.
+
+`render.yaml` provisions a Docker web service with a 10 GB persistent disk at `/data` so the model
+survives restarts. **Render has no GPU, so inference is CPU-only and slow**, and RAM decides what fits:
+
+| Plan (verify current specs on Render) | `OLLAMA_MODEL` | Notes |
+|---|---|---|
+| standard (2 GB) | `qwen2.5-coder:1.5b` | default; cheapest that runs, expect weak or invalid JSON at times |
+| pro (4 GB) | `qwen2.5-coder:3b` | |
+| pro plus (8 GB) | `qwen2.5-coder:7b` | recommended for useful tasks |
+
+The free instance (512 MB) is too small to run any useful model. Each task makes 3+ model calls, so
+on CPU expect minutes per task. `LLM_TIMEOUT` defaults to 1800 s in the image.
+
+Security note: Render containers usually cannot create network namespaces, so the test sandbox
+reports `network_isolated_sandbox=false` in `/health`. Environment secrets are still scrubbed, but
+generated code could reach the in-container Ollama port. Keep `GRADIO_AUTH` set and do not put
+secrets in the service's environment that you would not want a generated test to attempt to use
+(cloud API keys are not passed to the sandbox).
+
+Extra env vars: `OLLAMA_NUM_CTX` (default 8192; raise for bigger repos, costs RAM),
+`VERIFORGE_EMBEDDED_OLLAMA=0` to not start Ollama (e.g. when using a cloud provider).
+
 ## Deploy with a ready-to-use URL
 
 **Docker (recommended)**

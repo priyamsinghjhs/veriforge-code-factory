@@ -4,7 +4,14 @@ import urllib.error
 
 import gradio as gr
 
-from veriforge.engine import ProviderError, default_model, default_provider, probe_provider
+from veriforge.engine import (
+    ProviderError,
+    default_backend,
+    default_model,
+    default_provider,
+    local_model_pull_status,
+    probe_provider,
+)
 from veriforge.factory import PROVIDER_LABELS, TASK_FOCUS_AREAS, run_code_challenge
 from veriforge.novelty import pairwise_diversity
 from veriforge.sandbox import execution_enabled, network_isolated
@@ -76,8 +83,10 @@ def provider_description(provider: str) -> str:
     if provider == "ollama":
         return (
             "Runs an **open-source model on this server** through Ollama "
-            "(default `qwen2.5-coder:7b`, override with `OLLAMA_MODEL`). No API key, no cost, "
-            "and your code never leaves the machine."
+            f"(model `{default_model('ollama')}`, change it with `OLLAMA_MODEL`). No API key, no cost, "
+            "and your code never leaves the machine. In the Docker image / on Render, Ollama runs "
+            "inside the same container; the first start downloads the model, so the status line "
+            "below says *still downloading* until it is ready."
         )
     if provider == "openai_compatible":
         return (
@@ -174,6 +183,9 @@ def health() -> dict:
         "network_isolated_sandbox": network_isolated(),
         "default_provider": DEFAULT_PROVIDER,
         "default_local_model": default_model("ollama"),
+        "local_model_download": local_model_pull_status() or "(not managed by this container)",
+        "orchestration": "langgraph",
+        "llm_backend": default_backend(),
         "configured": {
             "ollama_host": os.getenv("OLLAMA_HOST") or "(unset; defaults to localhost:11434)",
             "llm_base_url_set": bool(os.getenv("LLM_BASE_URL")),
