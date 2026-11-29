@@ -133,6 +133,22 @@ class ModelSelfTest(unittest.TestCase):
             self.assertEqual(down["message"], "refused")
 
 
+class BundledReport(unittest.TestCase):
+    def test_silent_when_not_embedded_and_loud_when_down(self):
+        from veriforge.engine import bundled_ollama_report
+
+        with patch.dict(os.environ, {"VERIFORGE_OLLAMA_ACTIVE": ""}):
+            self.assertEqual(bundled_ollama_report(), "")
+        with tempfile.NamedTemporaryFile("w", suffix=".log") as log, \
+                patch("veriforge.engine._local_port_open", return_value=False):
+            log.write("boom: cannot start\n")
+            log.flush()
+            with patch.dict(os.environ, {"VERIFORGE_OLLAMA_ACTIVE": "1", "VERIFORGE_OLLAMA_LOG": log.name}):
+                text = bundled_ollama_report()
+        self.assertIn("NOT running", text)
+        self.assertIn("boom: cannot start", text)
+
+
 class BackendSelection(unittest.TestCase):
     def test_env_forces_the_backend(self):
         with patch.dict(os.environ, {"VERIFORGE_LLM_BACKEND": "urllib"}):

@@ -9,6 +9,7 @@ from veriforge.engine import (
     default_backend,
     default_model,
     default_provider,
+    bundled_ollama_report,
     embedded_ollama_active,
     embedded_ollama_log_tail,
     local_model_pull_status,
@@ -221,6 +222,11 @@ with gr.Blocks(title="VeriForge | Coding & Visual Task Factory") as demo:
         "synthetic charts with known answers to evaluate visual understanding. "
         "Visual tasks run offline; coding tasks default to a free open-source model hosted locally."
     )
+
+    bundled_status = gr.Markdown(bundled_ollama_report())
+    bundled_refresh = gr.Button("Refresh bundled model status", size="sm", visible=embedded_ollama_active())
+    bundled_refresh.click(fn=bundled_ollama_report, inputs=None, outputs=bundled_status)
+    demo.load(fn=bundled_ollama_report, inputs=None, outputs=bundled_status)
 
     with gr.Tab("Coding challenges"):
         gr.Markdown(

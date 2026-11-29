@@ -45,8 +45,18 @@ PROVIDER_PRESETS = {
     },
     # vLLM, llama.cpp server, LM Studio, LocalAI: anything speaking the OpenAI chat API.
     "openai_compatible": {
-        "base_url": os.getenv("LLM_BASE_URL", "http://localhost:8000/v1/chat/completions"),
-        "default_model": os.getenv("LLM_MODEL", "Qwen/Qwen2.5-Coder-7B-Instruct"),
+        # Inside the Docker image the only server there is the bundled Ollama (it speaks the OpenAI
+        # API on /v1), so picking this option by mistake still reaches the bundled model.
+        "base_url": os.getenv("LLM_BASE_URL") or (
+            "http://127.0.0.1:11434/v1/chat/completions"
+            if os.getenv("VERIFORGE_OLLAMA_ACTIVE") == "1"
+            else "http://localhost:8000/v1/chat/completions"
+        ),
+        "default_model": os.getenv("LLM_MODEL") or (
+            os.getenv("OLLAMA_MODEL") or "qwen2.5-coder:1.5b"
+            if os.getenv("VERIFORGE_OLLAMA_ACTIVE") == "1"
+            else "Qwen/Qwen2.5-Coder-7B-Instruct"
+        ),
         "env_key": "LLM_API_KEY",
     },
 }
@@ -200,7 +210,11 @@ def default_model(provider: str) -> str:
     if provider == "ollama":
         return os.getenv("OLLAMA_MODEL") or "qwen2.5-coder:7b"
     if provider == "openai_compatible":
-        return os.getenv("LLM_MODEL") or "Qwen/Qwen2.5-Coder-7B-Instruct"
+        if os.getenv("LLM_MODEL"):
+            return os.environ["LLM_MODEL"]
+        if os.getenv("VERIFORGE_OLLAMA_ACTIVE") == "1":  # bundled Ollama answers on /v1 too
+            return os.getenv("OLLAMA_MODEL") or "qwen2.5-coder:1.5b"
+        return "Qwen/Qwen2.5-Coder-7B-Instruct"
     return PROVIDER_PRESETS.get(provider, PROVIDER_PRESETS["google_ai_studio"])["default_model"]
 
 
@@ -254,6 +268,25 @@ def _http_detail(exc: urllib.error.HTTPError) -> str:
 def embedded_ollama_active() -> bool:
     """True when scripts/run_stack.sh started an Ollama server inside this container."""
     return os.getenv("VERIFORGE_OLLAMA_ACTIVE", "") == "1"
+
+
+def bundled_ollama_report() -> str:
+    """Markdown status of the Ollama server inside this container ('' when there is none)."""
+    if not embedded_ollama_active():
+        return ""
+    up = _local_port_open("127.0.0.1", 11434, timeout=1.0)
+    pull = local_model_pull_status() or "unknown"
+    model = os.getenv("OLLAMA_MODEL", "")
+    if up and pull == "ready":
+        head = f"✅ **Bundled model ready**: `{model}` is loaded on this server. Use provider *Local Ollama*."
+    elif up:
+        head = (f"⏳ **Bundled Ollama is running; model `{model}` status: {pull}.** The first download "
+                "takes several minutes. Refresh this status in a bit.")
+    else:
+        head = ("❌ **The Ollama server inside this container is NOT running.** "
+                "Log from the server:")
+    tail = embedded_ollama_log_tail(15)
+    return head + (f"\n\n```\n{tail}\n```" if tail and not (up and pull == "ready") else "")
 
 
 def embedded_ollama_log_tail(lines: int = 12) -> str:
