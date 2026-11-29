@@ -5,7 +5,7 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-from veriforge.engine import extract_json, run_cycle
+from veriforge.llm import extract_json
 from veriforge.factory import run_code_challenge, write_task_bundle
 from veriforge.novelty import novelty_score, pairwise_diversity
 from veriforge.sandbox import run_unittest
@@ -66,7 +66,7 @@ class ExecutionVerification(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"VERIFORGE_EXECUTE": "1"}):
             import veriforge.factory as f
             with patch.object(f, "execution_enabled", lambda: True):
-                return run_code_challenge(make_zip(tmp), "add clamp", "", provider="ollama", client=client, **kw)
+                return run_code_challenge(make_zip(tmp), "add clamp", "", provider="google_ai_studio", client=client, **kw)
 
     def test_good_bundle_is_verified_by_execution(self):
         out = self.run_factory(Scripted())
@@ -98,7 +98,7 @@ class ExecutionVerification(unittest.TestCase):
 
     def test_local_provider_needs_no_key_or_consent(self):
         out = self.run_factory(Scripted())
-        self.assertEqual(out["audit"]["provider"], "ollama")
+        self.assertEqual(out["audit"]["provider"], "google_ai_studio")
 
     def test_bundle_is_content_addressed_and_contains_grading_artifacts(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -138,13 +138,6 @@ class Helpers(unittest.TestCase):
         self.assertEqual(novelty_score(SPEC, [SPEC]), 0.0)
         self.assertGreater(novelty_score(other, [SPEC]), 0.7)
         self.assertGreater(pairwise_diversity([SPEC, other]), 0.7)
-
-    def test_builtin_cycle_verifies_and_repeats(self):
-        with tempfile.TemporaryDirectory() as d:
-            first = run_cycle(provider="ollama", output_dir=d, api_key="")
-            self.assertEqual(first["faithfulness_audit"]["status"], "VERIFIED")
-            second = run_cycle(provider="ollama", output_dir=d, api_key="")
-            self.assertEqual(second["faithfulness_audit"]["status"], "REJECTED")  # duplicate task
 
 
 if __name__ == "__main__":

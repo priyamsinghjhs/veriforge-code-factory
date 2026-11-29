@@ -13,33 +13,12 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from typing import Dict, Iterable, Tuple
 
-from veriforge.engine import (
-    FreeTierLLMClient,
-    LOCAL_PROVIDERS,
-    PROVIDER_PRESETS,
-    ProviderError,
-    VeriForgeValidator,
-    default_model,
-    guard_custom_url,
-    probe_provider,
-)
+from veriforge.llm import PROVIDER_LABELS, PROVIDERS, LLMClient, LLMError, server_key
+from veriforge.validator import VeriForgeValidator
 from veriforge.novelty import novelty_score
 from veriforge.sandbox import execution_enabled, network_isolated
 
-CODE_LLM_PROVIDERS = (
-    "google_ai_studio",
-    "groq",
-    "huggingface_inference",
-    "ollama",
-    "openai_compatible",
-)
-PROVIDER_LABELS = {
-    "google_ai_studio": "Google AI Studio (Gemini, free key; works on Render)",
-    "groq": "Groq (open Llama/Qwen models, free key; works on Render)",
-    "huggingface_inference": "Hugging Face Inference Providers",
-    "ollama": "Local Ollama (open-source model on this server)",
-    "openai_compatible": "Local OpenAI-compatible server (vLLM / llama.cpp)",
-}
+CODE_LLM_PROVIDERS = tuple(PROVIDERS)
 TASK_FOCUS_AREAS = (
     "a new business rule with edge cases",
     "input validation and error handling",
@@ -382,7 +361,7 @@ def write_task_bundle(
 def run_code_challenge(
     archive_path: str | None,
     feature_request: str,
-    api_key: str,
+    api_key: str = "",
     model: str = "",
     consent_to_send_source: bool = False,
     repository_url: str = "",
@@ -394,7 +373,6 @@ def run_code_challenge(
     previous_specs: list | None = None,
     output_dir: str | Path | None = None,
     client=None,
-    base_url: str = "",
 ) -> dict:
     """Generate a task bundle; verify it by sandboxed execution when enabled."""
     if not feature_request or not feature_request.strip():
@@ -402,46 +380,25 @@ def run_code_challenge(
     if provider not in CODE_LLM_PROVIDERS:
         raise ValueError(f"Unsupported coding-task provider: {provider}")
     provider_name = PROVIDER_LABELS[provider]
-    is_local = provider in LOCAL_PROVIDERS
-    # A key typed in the UI wins; otherwise fall back to the server-side secret
-    # (GEMINI_API_KEY / HF_TOKEN) so a hosted deployment can hold the key itself.
-    env_var = PROVIDER_PRESETS[provider]["env_key"]
-    credential_value = (api_key or "").strip() or (os.getenv(env_var, "").strip() if env_var else "")
-    if not is_local:
-        if not credential_value:
-            credential = (
-                "Google AI Studio API key"
-                if provider == "google_ai_studio"
-                else "Hugging Face token"
-            )
-            raise ValueError(
-                f"A {credential} is required for coding tasks. Paste one into the API key field"
-                f" or set {env_var} on the server."
-            )
-        if not consent_to_send_source:
-            raise ValueError(
-                f"Confirm that you want to send the selected source files to {provider_name}."
-            )
-
     if bool(archive_path) == bool(repository_url.strip()):
         raise ValueError("Provide either a ZIP upload or a GitHub repository URL, not both.")
+    credential_value = ""
+    if client is None:  # an injected client (library use, tests) brings its own credentials
+        # A key typed in the UI wins; otherwise the server-side secret (GEMINI_API_KEY / GROQ_API_KEY / HF_TOKEN).
+        credential_value = (api_key or "").strip() or server_key(provider)
+        if not credential_value:
+            raise ValueError(
+                f"An API key for {provider_name} is required. Paste one into the API key field or set "
+                f"{PROVIDERS[provider]['env_key']} on the server."
+            )
+        if not consent_to_send_source:
+            raise ValueError(f"Confirm that you want to send the selected source files to {provider_name}.")
 
-    # Resolve the model endpoint and check it BEFORE downloading/reading the repository, so a
-    # wrong or unreachable server fails fast with a specific message instead of a vague error.
+    # Build the client (and pick a model this key can really use) BEFORE downloading the repository,
+    # so a bad key or model fails immediately with a specific message.
     if client is None:
-        resolved_url = guard_custom_url(base_url) if (base_url or "").strip() else None
-        client = FreeTierLLMClient(
-            provider=provider,
-            api_key=credential_value or None if is_local else credential_value,
-            model=(model or "").strip() or default_model(provider),
-            base_url=resolved_url,
-        )
-        if is_local and os.getenv("VERIFORGE_PREFLIGHT", "1").lower() not in {"0", "false", "no"}:
-            status = probe_provider(provider, credential_value or None, resolved_url, client.model)
-            if not status["ok"]:
-                raise ProviderError(
-                    status["message"], kind=status["kind"], provider=provider, url=status["url"]
-                )
+        client = LLMClient(provider, credential_value, (model or "").strip())
+        client.resolve_model()
     source_files = (
         read_github_codebase(repository_url, revision, github_token)
         if repository_url.strip()

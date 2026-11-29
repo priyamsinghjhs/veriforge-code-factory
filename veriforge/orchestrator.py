@@ -12,10 +12,9 @@ timed node and the verify -> repair loop is a conditional edge:
                                                                                   |
                                                                                   +--> execute (re-verify)
 
-Every node that talks to a model goes through ``client.complete_json(role, system, user)``, which is
-a LangChain chat model (ChatOllama / ChatOpenAI) when ``VERIFORGE_LLM_BACKEND`` resolves to
-``langchain`` (see ``veriforge/lc_client.py``). The graph itself does not care which client it gets,
-so tests drive it with a scripted fake.
+Every node that talks to a model goes through ``client.complete_json(role, system, user)``
+(``veriforge/llm.py``: a LangChain ``ChatOpenAI`` against the chosen provider). The graph does not
+care which client it gets, so tests drive it with a scripted fake.
 
 The status decision (VERIFIED / REJECTED / ...) intentionally stays in ``factory.run_code_challenge``:
 the graph produces evidence, the caller judges it.

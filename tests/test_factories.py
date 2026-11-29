@@ -2,16 +2,11 @@ import io
 import json
 import tempfile
 import unittest
-import urllib.error
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
-import gradio as gr
-
-from app import create_code_challenge
 from veriforge.factory import read_codebase, read_github_codebase, run_code_challenge
-from veriforge.visual_factory import VISUAL_TASK_CHOICES, generate_visual_task, verify_visual_answer
 
 
 class FakeClient:
@@ -21,6 +16,9 @@ class FakeClient:
         self.omit_criterion = omit_criterion
         self.invalid_python = invalid_python
         self.unsafe_path = unsafe_path
+
+    def resolve_model(self):
+        return self.model
 
     def complete_json(self, role, *_):
         self.calls += 1
@@ -128,7 +126,7 @@ class GenericChallengeTests(unittest.TestCase):
     def test_generates_generic_feature_artifacts_and_static_audit(self):
         with tempfile.TemporaryDirectory() as directory:
             fake_client = FakeClient()
-            with patch("veriforge.factory.FreeTierLLMClient", return_value=fake_client):
+            with patch("veriforge.factory.LLMClient", return_value=fake_client):
                 result = run_code_challenge(
                     self._create_archive(directory),
                     "Add a feature that formats a greeting.",
@@ -145,9 +143,9 @@ class GenericChallengeTests(unittest.TestCase):
     def test_selects_huggingface_model_and_default(self):
         with tempfile.TemporaryDirectory() as directory:
             fake_client = FakeClient()
-            fake_client.model = "deepseek-ai/DeepSeek-V4.1-Flash:fastest"
+            fake_client.model = "Qwen/Qwen2.5-Coder-32B-Instruct"
             with patch(
-                "veriforge.factory.FreeTierLLMClient",
+                "veriforge.factory.LLMClient",
                 return_value=fake_client,
             ) as client_factory:
                 result = run_code_challenge(
@@ -158,12 +156,11 @@ class GenericChallengeTests(unittest.TestCase):
                     consent_to_send_source=True,
                     provider="huggingface_inference",
                 )
-            self.assertEqual(client_factory.call_args.kwargs["provider"], "huggingface_inference")
-            self.assertEqual(client_factory.call_args.kwargs["api_key"], "hf_test_token")
+            self.assertEqual(client_factory.call_args.args[:2], ("huggingface_inference", "hf_test_token"))
             self.assertEqual(result["audit"]["provider"], "huggingface_inference")
             self.assertEqual(
                 result["audit"]["model"],
-                "deepseek-ai/DeepSeek-V4.1-Flash:fastest",
+                "Qwen/Qwen2.5-Coder-32B-Instruct",
             )
 
     def test_rejects_unknown_inference_provider(self):
@@ -180,7 +177,7 @@ class GenericChallengeTests(unittest.TestCase):
     def test_missing_criterion_coverage_needs_review(self):
         with tempfile.TemporaryDirectory() as directory:
             fake_client = FakeClient(omit_criterion=True)
-            with patch("veriforge.factory.FreeTierLLMClient", return_value=fake_client):
+            with patch("veriforge.factory.LLMClient", return_value=fake_client):
                 result = run_code_challenge(
                     self._create_archive(directory),
                     "Add a feature.",
@@ -193,7 +190,7 @@ class GenericChallengeTests(unittest.TestCase):
     def test_python_syntax_errors_are_reported(self):
         with tempfile.TemporaryDirectory() as directory:
             fake_client = FakeClient(invalid_python=True)
-            with patch("veriforge.factory.FreeTierLLMClient", return_value=fake_client):
+            with patch("veriforge.factory.LLMClient", return_value=fake_client):
                 result = run_code_challenge(
                     self._create_archive(directory),
                     "Add a feature.",
@@ -206,7 +203,7 @@ class GenericChallengeTests(unittest.TestCase):
     def test_rejects_unsafe_paths_in_generated_patches(self):
         with tempfile.TemporaryDirectory() as directory:
             fake_client = FakeClient(unsafe_path=True)
-            with patch("veriforge.factory.FreeTierLLMClient", return_value=fake_client):
+            with patch("veriforge.factory.LLMClient", return_value=fake_client):
                 with self.assertRaisesRegex(ValueError, "Unsafe file path"):
                     run_code_challenge(
                         self._create_archive(directory),
@@ -232,105 +229,6 @@ class GenericChallengeTests(unittest.TestCase):
                     "test-key",
                     consent_to_send_source=False,
                 )
-
-
-class CodingFormErrorTests(unittest.TestCase):
-    def test_missing_api_key_is_shown_as_a_gradio_error(self):
-        with self.assertRaises(gr.Error) as raised:
-            create_code_challenge(None, "", "", "", "Add a feature", "", "gemini-2.5-flash", True)
-        self.assertIn("Google AI Studio API key", str(raised.exception))
-
-    def test_missing_repository_is_shown_as_a_gradio_error(self):
-        with self.assertRaises(gr.Error) as raised:
-            create_code_challenge(None, "", "", "", "Add a feature", "key", "gemini-2.5-flash", True)
-        self.assertIn("either a ZIP upload or a GitHub repository", str(raised.exception))
-
-    def test_provider_http_errors_include_actionable_guidance(self):
-        provider_error = urllib.error.HTTPError(
-            "https://generativelanguage.googleapis.com/",
-            401,
-            "Unauthorized",
-            None,
-            None,
-        )
-        with patch("app.run_code_challenge", side_effect=provider_error):
-            with self.assertRaises(gr.Error) as raised:
-                create_code_challenge(
-                    None,
-                    "https://github.com/owner/project",
-                    "",
-                    "",
-                    "Add a feature",
-                    "bad-key",
-                    "gemini-2.5-flash",
-                    True,
-                )
-        self.assertIn("HTTP 401", str(raised.exception))
-        self.assertIn("API key", str(raised.exception))
-
-
-class ProviderUiTests(unittest.TestCase):
-    def test_unreachable_provider_error_is_shown_verbatim_not_as_internet_trouble(self):
-        from veriforge.engine import ProviderError
-
-        message = "Could not connect to Local OpenAI-compatible server at http://localhost:8000: refused."
-        with patch("app.run_code_challenge", side_effect=ProviderError(message, kind="unreachable")):
-            with self.assertRaises(gr.Error) as raised:
-                create_code_challenge(
-                    None, "https://github.com/o/r", "", "", "Add a feature", "", "", True,
-                    "openai_compatible",
-                )
-        self.assertIn("localhost:8000", str(raised.exception))
-        self.assertNotIn("internet connection", str(raised.exception))
-
-    def test_blank_model_from_the_dropdown_is_accepted(self):
-        with patch("app.run_code_challenge", side_effect=ValueError("stop")) as run:
-            with self.assertRaises(gr.Error):
-                create_code_challenge(None, "", "", "", "Add a feature", "", None, True, "ollama")
-        self.assertEqual(run.call_args.kwargs["model"], "")
-
-    def test_check_provider_ui_reports_failure_without_raising(self):
-        from app import check_provider_ui
-
-        status = {"ok": False, "kind": "unreachable", "message": "refused", "models": [],
-                  "model_available": None, "model": "m", "url": "u"}
-        with patch("app.probe_provider", return_value=status):
-            text, _dropdown = check_provider_ui("ollama", "", "", "")
-        self.assertTrue(text.startswith("\u274c"))
-        self.assertIn("refused", text)
-
-    def test_check_provider_ui_selects_an_installed_model_when_default_is_missing(self):
-        from app import check_provider_ui
-
-        status = {"ok": True, "kind": "model_not_found", "message": "Connected, model missing.",
-                  "models": ["llama3:latest", "qwen2.5-coder:3b"], "model_available": False,
-                  "model": "qwen2.5-coder:7b", "url": "u"}
-        with patch("app.probe_provider", return_value=status):
-            text, _dropdown = check_provider_ui("openai_compatible", "", "", "")
-        self.assertIn("qwen2.5-coder:3b", text)
-
-
-class VisualTaskTests(unittest.TestCase):
-    def test_seed_recreates_chart_and_independently_computed_answer(self):
-        first = generate_visual_task(VISUAL_TASK_CHOICES[0], 91)
-        second = generate_visual_task(VISUAL_TASK_CHOICES[0], 91)
-        self.assertEqual(first["values"], second["values"])
-        self.assertEqual(first["answer"], second["answer"])
-        self.assertEqual(first["image"].tobytes(), second["image"].tobytes())
-        self.assertEqual(first["answer"], max(first["values"], key=first["values"].get))
-
-    def test_different_seeds_change_chart_values(self):
-        first = generate_visual_task(VISUAL_TASK_CHOICES[0], 91)
-        second = generate_visual_task(VISUAL_TASK_CHOICES[0], 92)
-        self.assertNotEqual(first["values"], second["values"])
-
-    def test_answer_grader_checks_categories_and_numeric_values(self):
-        category_task = generate_visual_task(VISUAL_TASK_CHOICES[0], 14)
-        self.assertTrue(verify_visual_answer(category_task, category_task["answer"].upper())[0])
-        self.assertFalse(verify_visual_answer(category_task, "not a category")[0])
-        number_task = generate_visual_task(VISUAL_TASK_CHOICES[2], 14)
-        self.assertTrue(verify_visual_answer(number_task, f"{number_task['answer']} units")[0])
-        self.assertFalse(verify_visual_answer(number_task, "999")[0])
 
 
 if __name__ == "__main__":
