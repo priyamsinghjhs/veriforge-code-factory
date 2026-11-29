@@ -12,6 +12,11 @@ if [ "$(id -u)" = "0" ]; then
   fi
   [ "$(stat -c %U "$MODELS_DIR")" = "forge" ] || chown -R forge:forge "$MODELS_DIR"
   chown -R forge:forge /home/forge 2>/dev/null || true
+  if ! setpriv --reuid=forge --regid=forge --init-groups test -w "$MODELS_DIR"; then
+    echo "[stack] $MODELS_DIR is not writable by the app user; using /tmp/ollama-models (model re-downloads on restart)"
+    MODELS_DIR=/tmp/ollama-models
+    mkdir -p "$MODELS_DIR" && chown -R forge:forge "$MODELS_DIR"
+  fi
   export OLLAMA_MODELS="$MODELS_DIR"
   exec setpriv --reuid=forge --regid=forge --init-groups \
     env HOME=/home/forge OLLAMA_MODELS="$MODELS_DIR" bash scripts/run_stack.sh

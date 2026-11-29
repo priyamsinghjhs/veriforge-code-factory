@@ -59,7 +59,13 @@ if [ "$START" = "1" ]; then
 
   (
     echo "pulling" > "$STATUS_FILE"
-    for _ in $(seq 1 60); do curl -fs "http://127.0.0.1:11434/api/tags" >/dev/null 2>&1 && break; sleep 1; done
+    up=0
+    for _ in $(seq 1 60); do
+      if curl -fs "http://127.0.0.1:11434/api/tags" >/dev/null 2>&1; then up=1; break; fi
+      sleep 1
+    done
+    if [ "$up" = "1" ]; then echo "[stack] ollama is answering on 127.0.0.1:11434" | tee -a "$VERIFORGE_OLLAMA_LOG"
+    else echo "[stack] ollama NOT answering after 60s; see the lines above" | tee -a "$VERIFORGE_OLLAMA_LOG"; fi
     ok=0
     if ollama show "$MODEL" >/dev/null 2>&1; then ok=1; else
       for attempt in 1 2 3; do

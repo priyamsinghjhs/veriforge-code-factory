@@ -117,6 +117,22 @@ class EmbeddedOllamaDiagnostics(unittest.TestCase):
         self.assertNotIn("not your computer", str(err))
 
 
+class ModelSelfTest(unittest.TestCase):
+    def test_reports_success_failure_and_provider_errors(self):
+        from veriforge.engine import self_test_model
+
+        with patch.object(FreeTierLLMClient, "complete_json", return_value={"answer": 42}):
+            self.assertTrue(self_test_model("ollama")["ok"])
+        with patch.object(FreeTierLLMClient, "complete_json", return_value={"answer": 7}):
+            bad = self_test_model("ollama")
+            self.assertFalse(bad["ok"])
+            self.assertIn("wrong", bad["message"])
+        with patch.object(FreeTierLLMClient, "complete_json", side_effect=ProviderError("refused", kind="unreachable")):
+            down = self_test_model("ollama")
+            self.assertFalse(down["ok"])
+            self.assertEqual(down["message"], "refused")
+
+
 class BackendSelection(unittest.TestCase):
     def test_env_forces_the_backend(self):
         with patch.dict(os.environ, {"VERIFORGE_LLM_BACKEND": "urllib"}):

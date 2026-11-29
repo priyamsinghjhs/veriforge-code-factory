@@ -13,6 +13,7 @@ from veriforge.engine import (
     embedded_ollama_log_tail,
     local_model_pull_status,
     probe_provider,
+    self_test_model,
 )
 from veriforge.factory import PROVIDER_LABELS, TASK_FOCUS_AREAS, run_code_challenge
 from veriforge.novelty import pairwise_diversity
@@ -136,6 +137,16 @@ def check_provider_ui(provider: str, api_key: str, base_url: str, model: str):
     return text, gr.Dropdown(choices=models, value=model or None, allow_custom_value=True)
 
 
+def self_test_ui(provider: str, api_key: str, base_url: str, model: str):
+    """One real generation request. Never raises."""
+    result = self_test_model(provider, (api_key or "").strip() or None, (base_url or "").strip() or None,
+                             (model or "").strip() or None)
+    icon = "✅" if result["ok"] else "❌"
+    reply = json.dumps(result["reply"]) if result["reply"] is not None else "(no reply)"
+    return (f"{icon} {result['message']}\n\nModel `{result['model']}` · {result['seconds']} s · "
+            f"reply: `{reply}`")
+
+
 def on_provider_change(provider: str, api_key: str, base_url: str, model: str):
     text, dropdown = check_provider_ui(provider, api_key, base_url, "")
     return provider_description(provider), text, dropdown
@@ -181,6 +192,7 @@ def health() -> dict:
     """Server status. Reports which providers are configured (booleans/host names only, no secrets)."""
     return {
         "status": "ok",
+        "build": "r3-embedded-ollama-diagnostics",
         "execution_enabled": execution_enabled(),
         "network_isolated_sandbox": network_isolated(),
         "default_provider": DEFAULT_PROVIDER,
@@ -265,7 +277,10 @@ with gr.Blocks(title="VeriForge | Coding & Visual Task Factory") as demo:
                 label="Model ID (optional; type one or use Test connection to list the server's models)",
             )
             test_button = gr.Button("Test connection & list models")
+        selftest_button = gr.Button("Run model self-test (one real generation)")
+        selftest_result = gr.Markdown("")
         test_inputs = [code_provider, provider_credential, server_url, code_model]
+        selftest_button.click(fn=self_test_ui, inputs=test_inputs, outputs=selftest_result)
         test_button.click(fn=check_provider_ui, inputs=test_inputs, outputs=[provider_status, code_model])
         code_provider.change(
             fn=on_provider_change, inputs=test_inputs,

@@ -1166,6 +1166,40 @@ def _append_spec_history(output_dir: str, spec: dict) -> None:
         fh.write(json.dumps(spec) + "\n")
 
 
+def self_test_model(provider: str, api_key: Optional[str] = None, base_url: Optional[str] = None,
+                    model: Optional[str] = None) -> dict:
+    """Send one tiny real generation request and report whether the model answers valid JSON.
+
+    Never raises. Returns ``{ok, seconds, message, model, reply}``. The first call on a CPU host can
+    take minutes while the model loads into memory.
+    """
+    import time
+
+    out = {"ok": False, "seconds": 0.0, "message": "", "model": model or "", "reply": None}
+    started = time.monotonic()
+    try:
+        client = FreeTierLLMClient(provider=provider, api_key=api_key or None,
+                                   model=model or None, base_url=base_url or None)
+        out["model"] = client.model
+        reply = client.complete_json(
+            "qa_author",
+            "You are a calculator. Answer the question.",
+            'What is 17 + 25? Return exactly {"answer": <number>}.',
+        )
+        out["reply"] = reply
+        answer = reply.get("answer") if isinstance(reply, dict) else None
+        out["ok"] = str(answer).strip() in ("42", "42.0")
+        out["message"] = ("The model answered correctly with valid JSON." if out["ok"] else
+                          "The model replied with JSON but the answer was wrong; it is too weak or "
+                          "heavily quantized for reliable task generation. Try a larger model.")
+    except ProviderError as exc:
+        out["message"] = str(exc)
+    except Exception as exc:  # noqa: BLE001 - a diagnostic must report, not crash
+        out["message"] = f"Unexpected error: {type(exc).__name__}: {exc}"
+    out["seconds"] = round(time.monotonic() - started, 1)
+    return out
+
+
 def run_cycle(
     provider: str = "google_ai_studio",
     api_key: Optional[str] = None,
