@@ -9,6 +9,8 @@ from veriforge.engine import (
     default_backend,
     default_model,
     default_provider,
+    embedded_ollama_active,
+    embedded_ollama_log_tail,
     local_model_pull_status,
     probe_provider,
 )
@@ -184,6 +186,8 @@ def health() -> dict:
         "default_provider": DEFAULT_PROVIDER,
         "default_local_model": default_model("ollama"),
         "local_model_download": local_model_pull_status() or "(not managed by this container)",
+        "embedded_ollama": embedded_ollama_active(),
+        "embedded_ollama_log_tail": embedded_ollama_log_tail() if embedded_ollama_active() else "",
         "orchestration": "langgraph",
         "llm_backend": default_backend(),
         "configured": {

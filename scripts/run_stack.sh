@@ -33,8 +33,29 @@ if [ "$START" = "1" ]; then
   export OLLAMA_CONTEXT_LENGTH="$NUM_CTX"
   echo "[stack] embedded Ollama on $OLLAMA_HOST, model=$MODEL, models dir=${OLLAMA_MODELS:-default}"
 
-  # Tiny supervisor: if Ollama is OOM-killed it comes back instead of leaving a dead app.
-  ( while true; do ollama serve >>/tmp/ollama.log 2>&1; echo "[stack] ollama exited, restarting" >&2; sleep 2; done ) &
+  export VERIFORGE_OLLAMA_ACTIVE=1 VERIFORGE_OLLAMA_LOG=/tmp/ollama.log
+  : > "$VERIFORGE_OLLAMA_LOG"
+  {
+    echo "[stack] user=$(id -un) ollama=$(command -v ollama || echo MISSING) HOME=${HOME:-unset}"
+    echo "[stack] models dir writable: $( [ -w "${OLLAMA_MODELS:-/nonexistent}" ] && echo yes || echo NO )"
+    ollama --version 2>&1 | head -2
+  } >>"$VERIFORGE_OLLAMA_LOG" 2>&1
+  cat "$VERIFORGE_OLLAMA_LOG"
+
+  # Tiny supervisor: if Ollama is killed it comes back instead of leaving a dead app. Every exit is
+  # logged with its status; after 10 quick failures in a row it stops (the log then says why).
+  (
+    fails=0
+    while [ "$fails" -lt 10 ]; do
+      began=$(date +%s)
+      ollama serve >>"$VERIFORGE_OLLAMA_LOG" 2>&1
+      code=$?
+      echo "[stack] ollama serve exited with status $code" | tee -a "$VERIFORGE_OLLAMA_LOG" >&2
+      if [ $(( $(date +%s) - began )) -lt 20 ]; then fails=$((fails+1)); else fails=0; fi
+      sleep 2
+    done
+    echo "[stack] giving up on ollama after repeated crashes" >>"$VERIFORGE_OLLAMA_LOG"
+  ) &
 
   (
     echo "pulling" > "$STATUS_FILE"

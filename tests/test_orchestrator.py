@@ -104,6 +104,19 @@ class ErrorMapping(unittest.TestCase):
         self.assertIn("boom", str(err))
 
 
+class EmbeddedOllamaDiagnostics(unittest.TestCase):
+    def test_refused_connection_shows_the_bundled_servers_log(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".log") as log:
+            log.write("Error: cannot open /data/ollama\n")
+            log.flush()
+            env = {"VERIFORGE_OLLAMA_ACTIVE": "1", "VERIFORGE_OLLAMA_LOG": log.name}
+            with patch.dict(os.environ, env):
+                err = to_provider_error(ConnectionError("Failed to connect to Ollama"), FakeClient(), 30)
+        self.assertIn("bundled in this container", str(err))
+        self.assertIn("cannot open /data/ollama", str(err))
+        self.assertNotIn("not your computer", str(err))
+
+
 class BackendSelection(unittest.TestCase):
     def test_env_forces_the_backend(self):
         with patch.dict(os.environ, {"VERIFORGE_LLM_BACKEND": "urllib"}):

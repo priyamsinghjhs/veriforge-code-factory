@@ -251,6 +251,29 @@ def _http_detail(exc: urllib.error.HTTPError) -> str:
     return " ".join(text.split())[:300]
 
 
+def embedded_ollama_active() -> bool:
+    """True when scripts/run_stack.sh started an Ollama server inside this container."""
+    return os.getenv("VERIFORGE_OLLAMA_ACTIVE", "") == "1"
+
+
+def embedded_ollama_log_tail(lines: int = 12) -> str:
+    path = os.getenv("VERIFORGE_OLLAMA_LOG", "/tmp/ollama.log")
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    return "\n".join(text.strip().splitlines()[-lines:])[-1500:]
+
+
+def _embedded_hint() -> str:
+    tail = embedded_ollama_log_tail()
+    return (
+        "The Ollama server bundled in this container is not answering: it is still starting, or it "
+        "crashed (often out of memory: use a larger Render plan or a smaller OLLAMA_MODEL)."
+        + (f" Last lines of its log:\n{tail}" if tail else " Its log is empty (check the Render logs for lines starting with [stack].)")
+    )
+
+
 def translate_provider_error(
     exc: BaseException, provider: str, url: str, model: str = "", timeout: float = 0
 ) -> ProviderError:
@@ -310,6 +333,8 @@ def translate_provider_error(
 
     reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
     hint = f" {_HOSTED_HINT}" if local else ""
+    if provider == "ollama" and embedded_ollama_active():
+        hint = f" {_embedded_hint()}"
     if isinstance(reason, (TimeoutError, socket.timeout)):
         wait = f" within {int(timeout)}s" if timeout else ""
         slow = " A first request can be slow while a local model loads; retry, or raise LLM_TIMEOUT." if local else ""
